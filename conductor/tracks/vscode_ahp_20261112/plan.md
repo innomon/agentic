@@ -3,16 +3,16 @@
 Implement Microsoft VS Code Agent Host Protocol (AHP) support in `agentic`, enabling decoupled, persistent agent sessions with multi-client synchronization, streaming, tool approvals, client-contributed tools, and dual WebSocket/Stdio transports.
 
 ## Phase 1: Protocol Types, JSON-RPC Engine, and State Channels
-- [ ] Task: Define AHP JSON-RPC 2.0 Protocol Types and Messages (`pkg/ahp/protocol/`)
-    - [ ] Define protocol schemas for handshake (`initialize`), capabilities negotiation, session creation/attachment, and error codes
-    - [ ] Define message schemas for user prompts, streaming text chunks, thoughts, and tool call events
-    - [ ] Implement JSON-RPC 2.0 codec, serialization, deserialization, and request routing
-    - [ ] Add unit tests for protocol serialization and error handling
-- [ ] Task: Implement Session State Reducer & Channel Multiplexer (`pkg/ahp/session/`)
-    - [ ] Implement thread-safe multi-client session state container with immutable state updates
-    - [ ] Implement channel pub/sub event broadcaster for multi-client synchronization across multiple editor windows
-    - [ ] Add unit tests for session state transitions, channel subscriptions, and event fan-out
-- [ ] Task: Conductor - User Manual Verification 'Protocol Types, JSON-RPC Engine, and State Channels' (Protocol in workflow.md)
+- [x] Task: Define AHP JSON-RPC 2.0 Protocol Types and Messages (`pkg/ahp/protocol/`)
+    - [x] Define protocol schemas for handshake (`initialize`), capabilities negotiation, session creation/attachment, and error codes
+    - [x] Define message schemas for user prompts, streaming text chunks, thoughts, and tool call events
+    - [x] Implement JSON-RPC 2.0 codec, serialization, deserialization, and request routing
+    - [x] Add unit tests for protocol serialization and error handling
+- [x] Task: Implement Session State Reducer & Channel Multiplexer (`pkg/ahp/session/`)
+    - [x] Implement thread-safe multi-client session state container with immutable state updates
+    - [x] Implement channel pub/sub event broadcaster for multi-client synchronization across multiple editor windows
+    - [x] Add unit tests for session state transitions, channel subscriptions, and event fan-out
+- [x] Task: Conductor - User Manual Verification 'Protocol Types, JSON-RPC Engine, and State Channels' (Protocol in workflow.md)
 
 ## Phase 2: ADK Agent Bridge and Tool Proxy Integration
 - [ ] Task: Build ADK Agent Bridge (`pkg/ahp/bridge/`)
