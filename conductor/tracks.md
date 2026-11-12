@@ -13,5 +13,5 @@
 ---
 
 - [x] **Track: add support for VS Code Agent Host Protocol**
-*Link: [./tracks/vscode_ahp_20261112/](./tracks/vscode_ahp_20261112/)*
+*Link: [./archive/vscode_ahp_20261112/](./archive/vscode_ahp_20261112/)*
 
