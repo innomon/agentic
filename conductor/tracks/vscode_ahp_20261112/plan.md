@@ -1,0 +1,51 @@
+# Implementation Plan: VS Code Agent Host Protocol Support
+
+Implement Microsoft VS Code Agent Host Protocol (AHP) support in `agentic`, enabling decoupled, persistent agent sessions with multi-client synchronization, streaming, tool approvals, client-contributed tools, and dual WebSocket/Stdio transports.
+
+## Phase 1: Protocol Types, JSON-RPC Engine, and State Channels
+- [ ] Task: Define AHP JSON-RPC 2.0 Protocol Types and Messages (`pkg/ahp/protocol/`)
+    - [ ] Define protocol schemas for handshake (`initialize`), capabilities negotiation, session creation/attachment, and error codes
+    - [ ] Define message schemas for user prompts, streaming text chunks, thoughts, and tool call events
+    - [ ] Implement JSON-RPC 2.0 codec, serialization, deserialization, and request routing
+    - [ ] Add unit tests for protocol serialization and error handling
+- [ ] Task: Implement Session State Reducer & Channel Multiplexer (`pkg/ahp/session/`)
+    - [ ] Implement thread-safe multi-client session state container with immutable state updates
+    - [ ] Implement channel pub/sub event broadcaster for multi-client synchronization across multiple editor windows
+    - [ ] Add unit tests for session state transitions, channel subscriptions, and event fan-out
+- [ ] Task: Conductor - User Manual Verification 'Protocol Types, JSON-RPC Engine, and State Channels' (Protocol in workflow.md)
+
+## Phase 2: ADK Agent Bridge and Tool Proxy Integration
+- [ ] Task: Build ADK Agent Bridge (`pkg/ahp/bridge/`)
+    - [ ] Create adapter bridging AHP session events to ADK runner invocations
+    - [ ] Implement bi-directional streaming: capture model thoughts, text generation deltas, and execution status
+    - [ ] Implement interactive tool call approval interception and resolution
+    - [ ] Add unit tests for agent execution lifecycle and approval flows
+- [ ] Task: Implement Client-Contributed Tools & Server Tool Registry (`pkg/ahp/tools/`)
+    - [ ] Build dynamic client tool proxy allowing VS Code editor tools (file operations, terminal, diagnostics) to be invoked as ADK tools
+    - [ ] Implement client tool execution roundtrip over AHP channel with timeouts and error handling
+    - [ ] Expose server-side tools (OKF, filesystem, sandbox, web search) in AHP capability advertisement
+    - [ ] Add unit tests for client-contributed tool registration and proxy execution
+- [ ] Task: Conductor - User Manual Verification 'ADK Agent Bridge and Tool Proxy Integration' (Protocol in workflow.md)
+
+## Phase 3: Transports (WebSocket & Stdio) and Launcher Integration
+- [ ] Task: Implement WebSocket and HTTP Transport Server (`pkg/ahp/server/`)
+    - [ ] Implement WebSocket endpoint `/ahp` with JWT authentication and `BYPASS_AUTH` handling
+    - [ ] Handle client connections, heartbeats, multi-client session attachment, and disconnections
+    - [ ] Add unit tests for WebSocket handshake, authentication, and message dispatch
+- [ ] Task: Implement Stdio Transport (`pkg/ahp/stdio/`)
+    - [ ] Implement framed JSON-RPC over stdin/stdout for direct subprocess spawning by VS Code
+    - [ ] Add unit tests for stdio framing, reading, and writing
+- [ ] Task: Integrate Launcher & Command-Line Flags (`pkg/ahp/launcher/` and `main.go`)
+    - [ ] Create `ahp` web sublauncher in `pkg/ahp/launcher` implementing `web.Sublauncher`
+    - [ ] Add `-ahp` flag to `main.go` universal/web launcher
+    - [ ] Add `ahp-stdio` command / CLI flag for running in stdio mode
+- [ ] Task: Conductor - User Manual Verification 'Transports and Launcher Integration' (Protocol in workflow.md)
+
+## Phase 4: Testing, Example Config, and Documentation
+- [ ] Task: Unit & End-to-End Integration Tests
+    - [ ] Write integration test simulating a VS Code client connecting over WebSocket and Stdio, exchanging handshake, running prompt, approving tool, and receiving streaming response
+    - [ ] Verify complete build with `go build ./...` and `go test ./...`
+- [ ] Task: Documentation & Example Configuration
+    - [ ] Create example configuration in `examples/vscode-ahp/config.yaml` with README instructions for VS Code
+    - [ ] Update `AGENTS.md` and `README.md` with AHP flags, architecture, and protocol usage
+- [ ] Task: Conductor - User Manual Verification 'Testing, Example Config, and Documentation' (Protocol in workflow.md)

@@ -1,0 +1,8 @@
+{
+  "track_id": "vscode_ahp_20261112",
+  "type": "feature",
+  "status": "new",
+  "created_at": "2026-11-12T07:03:30+05:30",
+  "updated_at": "2026-11-12T07:03:30+05:30",
+  "description": "add support for VS Code Agent Host Protocol"
+}
