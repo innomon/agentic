@@ -68,6 +68,38 @@ func (sr *StdioReader) ReadRequest() (*Request, error) {
 	return nil, io.EOF
 }
 
+// ReadResponse reads the next JSON-RPC response line.
+func (sr *StdioReader) ReadResponse() (*Response, error) {
+	for sr.scanner.Scan() {
+		line := sr.scanner.Bytes()
+		if len(line) == 0 {
+			continue
+		}
+		return DecodeResponse(line)
+	}
+	if err := sr.scanner.Err(); err != nil {
+		return nil, err
+	}
+	return nil, io.EOF
+}
+
+// ReadRaw reads the next non-empty JSON line.
+func (sr *StdioReader) ReadRaw() ([]byte, error) {
+	for sr.scanner.Scan() {
+		line := sr.scanner.Bytes()
+		if len(line) == 0 {
+			continue
+		}
+		cp := make([]byte, len(line))
+		copy(cp, line)
+		return cp, nil
+	}
+	if err := sr.scanner.Err(); err != nil {
+		return nil, err
+	}
+	return nil, io.EOF
+}
+
 // StdioWriter writes JSON-RPC frames followed by newline to an io.Writer.
 type StdioWriter struct {
 	writer io.Writer

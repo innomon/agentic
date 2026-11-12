@@ -28,18 +28,18 @@ Implement Microsoft VS Code Agent Host Protocol (AHP) support in `agentic`, enab
 - [x] Task: Conductor - User Manual Verification 'ADK Agent Bridge and Tool Proxy Integration' (Protocol in workflow.md)
 
 ## Phase 3: Transports (WebSocket & Stdio) and Launcher Integration
-- [ ] Task: Implement WebSocket and HTTP Transport Server (`pkg/ahp/server/`)
-    - [ ] Implement WebSocket endpoint `/ahp` with JWT authentication and `BYPASS_AUTH` handling
-    - [ ] Handle client connections, heartbeats, multi-client session attachment, and disconnections
-    - [ ] Add unit tests for WebSocket handshake, authentication, and message dispatch
-- [ ] Task: Implement Stdio Transport (`pkg/ahp/stdio/`)
-    - [ ] Implement framed JSON-RPC over stdin/stdout for direct subprocess spawning by VS Code
-    - [ ] Add unit tests for stdio framing, reading, and writing
-- [ ] Task: Integrate Launcher & Command-Line Flags (`pkg/ahp/launcher/` and `main.go`)
-    - [ ] Create `ahp` web sublauncher in `pkg/ahp/launcher` implementing `web.Sublauncher`
-    - [ ] Add `-ahp` flag to `main.go` universal/web launcher
-    - [ ] Add `ahp-stdio` command / CLI flag for running in stdio mode
-- [ ] Task: Conductor - User Manual Verification 'Transports and Launcher Integration' (Protocol in workflow.md)
+- [x] Task: Implement WebSocket and HTTP Transport Server (`pkg/ahp/server/`)
+    - [x] Implement WebSocket endpoint `/ahp` with JWT authentication and `BYPASS_AUTH` handling
+    - [x] Handle client connections, heartbeats, multi-client session attachment, and disconnections
+    - [x] Add unit tests for WebSocket handshake, authentication, and message dispatch
+- [x] Task: Implement Stdio Transport (`pkg/ahp/stdio/`)
+    - [x] Implement framed JSON-RPC over stdin/stdout for direct subprocess spawning by VS Code
+    - [x] Add unit tests for stdio framing, reading, and writing
+- [x] Task: Integrate Launcher & Command-Line Flags (`pkg/ahp/launcher/` and `main.go`)
+    - [x] Create `ahp` web sublauncher in `pkg/ahp/launcher` implementing `web.Sublauncher`
+    - [x] Add `-ahp` flag to `main.go` universal/web launcher
+    - [x] Add `ahp-stdio` command / CLI flag for running in stdio mode
+- [x] Task: Conductor - User Manual Verification 'Transports and Launcher Integration' (Protocol in workflow.md)
 
 ## Phase 4: Testing, Example Config, and Documentation
 - [ ] Task: Unit & End-to-End Integration Tests

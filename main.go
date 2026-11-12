@@ -6,8 +6,12 @@ import (
 	"fmt"
 	"log"
 	"log/slog"
+	"os"
 	"strings"
 
+	ahpbridge "github.com/innomon/agentic/pkg/ahp/bridge"
+	ahplauncher "github.com/innomon/agentic/pkg/ahp/launcher"
+	ahpstdio "github.com/innomon/agentic/pkg/ahp/stdio"
 	"github.com/innomon/agentic/pkg/auth"
 	"github.com/innomon/agentic/pkg/config"
 	"github.com/innomon/agentic/pkg/console"
@@ -39,6 +43,8 @@ func main() {
 	webUI := flag.Bool("webui", false, "add webui launcher")
 	a2aFlag := flag.Bool("a2a", false, "add a2a launcher")
 	consoleFlag := flag.Bool("console", false, "add console launcher")
+	ahpFlag := flag.Bool("ahp", false, "add VS Code Agent Host Protocol (AHP) launcher")
+	ahpStdioFlag := flag.Bool("ahp-stdio", false, "run VS Code Agent Host Protocol over stdio")
 	apiFlag := flag.Bool("api", true, "add api launcher")
 	exportGraph := flag.Bool("export-graph", false, "export workflow graph to Mermaid format and exit")
 	runMsg := flag.String("run", "", "run a single message and exit")
@@ -136,6 +142,12 @@ func main() {
 	if *consoleFlag {
 		cfg.Console = true
 	}
+	if *ahpFlag {
+		cfg.AHP = true
+	}
+	if *ahpStdioFlag {
+		cfg.AHPStdio = true
+	}
 
 	reg := registry.New(cfg)
 	defer func() {
@@ -152,14 +164,30 @@ func main() {
 		log.Fatalf("Failed to build launcher config: %v", err)
 	}
 
+	var verifier *auth.JWTVerifier
 	if authCfg := reg.Config().Auth; authCfg != nil && authCfg.JWT != nil {
 		jwt := authCfg.JWT
-		verifier, err := auth.NewJWTVerifier(jwt.PublicKeyPath, jwt.Issuer, jwt.Audience)
+		var err error
+		verifier, err = auth.NewJWTVerifier(jwt.PublicKeyPath, jwt.Issuer, jwt.Audience)
 		if err != nil {
 			log.Fatalf("Failed to create JWT verifier: %v", err)
 		}
 		launcherConfig.A2AOptions = append(launcherConfig.A2AOptions, a2asrv.WithCallInterceptors(&auth.JWTInterceptor{Verifier: verifier}))
 		log.Printf("JWT authentication enabled (issuer=%s, audience=%s)", jwt.Issuer, jwt.Audience)
+	}
+
+	if cfg.AHPStdio || (len(args[largs:]) > 0 && args[largs] == "ahp-stdio") {
+		b, err := ahpbridge.New(ahpbridge.Config{
+			LauncherConfig: launcherConfig,
+		})
+		if err != nil {
+			log.Fatalf("Failed to create AHP bridge: %v", err)
+		}
+		runner := ahpstdio.NewRunner(b, os.Stdin, os.Stdout)
+		if err := runner.Run(ctx); err != nil {
+			log.Fatalf("AHP Stdio error: %v", err)
+		}
+		return
 	}
 
 	var webSublaunchers []web.Sublauncher
@@ -169,6 +197,13 @@ func main() {
 	}
 	if cfg.OpenClaw {
 		webSublaunchers = append(webSublaunchers, openclawlauncher.NewLauncher())
+	}
+	if cfg.AHP {
+		var ahpOpts []ahplauncher.Option
+		if verifier != nil {
+			ahpOpts = append(ahpOpts, ahplauncher.WithVerifier(verifier))
+		}
+		webSublaunchers = append(webSublaunchers, ahplauncher.NewLauncher(ahpOpts...))
 	}
 	if cfg.WebUI {
 		webSublaunchers = append(webSublaunchers, webui.NewLauncher())
@@ -203,6 +238,9 @@ func main() {
 		}
 		if cfg.OpenClaw {
 			remainingArgs = append(remainingArgs, "openclaw")
+		}
+		if cfg.AHP {
+			remainingArgs = append(remainingArgs, "ahp")
 		}
 		if cfg.WebUI {
 			remainingArgs = append(remainingArgs, "webui")

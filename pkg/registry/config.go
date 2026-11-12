@@ -21,6 +21,8 @@ type RawConfig struct {
 	WebUI     bool
 	A2A       bool
 	Console   bool
+	AHP       bool
+	AHPStdio  bool
 	BasePath  string
 }
 
@@ -84,6 +86,10 @@ func (r *RawConfig) UnmarshalYAML(node *yaml.Node) error {
 			_ = val.Decode(&r.A2A)
 		case "console":
 			_ = val.Decode(&r.Console)
+		case "ahp":
+			_ = val.Decode(&r.AHP)
+		case "ahp_stdio":
+			_ = val.Decode(&r.AHPStdio)
 		}
 	}
 	return nil
@@ -179,6 +185,8 @@ type Config struct {
 	WebUI     bool
 	A2A       bool
 	Console   bool
+	AHP       bool
+	AHPStdio  bool
 	BasePath  string
 }
 
@@ -193,6 +201,8 @@ func ParseRaw(raw *RawConfig) (*Config, error) {
 		WebUI:     raw.WebUI,
 		A2A:       raw.A2A,
 		Console:   raw.Console,
+		AHP:       raw.AHP,
+		AHPStdio:  raw.AHPStdio,
 		BasePath:  raw.BasePath,
 	}
 
