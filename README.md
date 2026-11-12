@@ -20,6 +20,7 @@ For more detailed technical documentation and architectural guides, see [docs/RE
 - **User Profile Database**: GORM-backed user management with JSONB profile/metadata
 - **OpenAI-Compatible Proxy**: Drop-in proxy for OpenAI API consumers
 - **Evaluation Utility**: Automated benchmarking of agent workflows for cost, latency, and quality using meta-agents and CLI skills
+- **VS Code Agent Host Protocol (AHP)**: External Agent Host daemon or subprocess for VS Code with dual WebSocket/Stdio transports, streaming text & thoughts, client-contributed tool proxying, interactive approvals, and multi-client state synchronization
 - **Console & Web UI**: Interactive terminal with file attachments, browser UI, REST API, and OpenClaw WebSocket gateway
 
 ## Quick Start
@@ -94,6 +95,23 @@ Run the OpenClaw WebSocket gateway as part of the web server:
 The gateway listens on `/ws` by default. Use `-ws-path` to change it.
 
 The standalone `cmd/clawgate` binary is also available for dedicated gateway deployments.
+
+### VS Code Agent Host Protocol (AHP)
+
+Run `agentic` as an external Agent Host for Microsoft Visual Studio Code or compatible editor environments:
+
+```bash
+# Daemon mode (WebSocket and HTTP endpoint at /ahp)
+./agentic examples/vscode-ahp/config.yaml -ahp -port 8080
+
+# Subprocess mode over Stdio framing
+./agentic examples/vscode-ahp/config.yaml ahp-stdio
+# or with CLI flag
+./agentic examples/vscode-ahp/config.yaml -ahp-stdio
+```
+
+Supports JSON-RPC 2.0, bi-directional streaming text and reasoning thoughts, client-contributed editor tools, interactive human-in-the-loop approvals, and multi-client state synchronization across editor windows. See [examples/vscode-ahp](examples/vscode-ahp/README.md) for full configuration details.
+
 
 ### Gemini Model Listing
 

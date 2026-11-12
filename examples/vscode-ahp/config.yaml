@@ -1,0 +1,46 @@
+# VS Code Agent Host Protocol (AHP) Configuration
+# Run as persistent WebSocket/HTTP daemon:
+#   ./agentic examples/vscode-ahp/config.yaml -ahp
+#
+# Run as direct editor subprocess over Stdio:
+#   ./agentic examples/vscode-ahp/config.yaml ahp-stdio
+#   or: ./agentic examples/vscode-ahp/config.yaml -ahp-stdio
+
+root_agent: VSCodeAgent
+
+models:
+  gemini-flash:
+    provider: gemini
+    model_id: gemini-2.0-flash
+    default: true
+
+tools:
+  workspace_reader:
+    type: builtin
+    description: Read local files from the workspace directory
+    parameters:
+      path:
+        type: string
+        description: Relative path of the file to read
+        required: true
+
+agents:
+  VSCodeAgent:
+    description: |
+      Autonomous programming assistant connected to Microsoft Visual Studio Code
+      via the Agent Host Protocol (AHP). Supports bi-directional streaming text,
+      reasoning thoughts, client-contributed editor tools, and human-in-the-loop approvals.
+    model: gemini-flash
+    tools:
+      - workspace_reader
+    instruction: |
+      You are an expert AI software engineering agent communicating with Visual Studio Code
+      via the Agent Host Protocol (AHP).
+
+      Capabilities and Guidelines:
+      1. Think step-by-step before executing actions. Explain your internal reasoning clearly.
+      2. Use workspace tools and any client-contributed tools provided by the editor
+         (such as file reading, editing, diagnostics, and terminal execution).
+      3. When proposing destructive changes or sensitive terminal executions, provide
+         clear explanations for why approval is requested.
+      4. Stream concise, high-quality code and explanations directly back to the editor chat.

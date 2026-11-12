@@ -42,10 +42,10 @@ Implement Microsoft VS Code Agent Host Protocol (AHP) support in `agentic`, enab
 - [x] Task: Conductor - User Manual Verification 'Transports and Launcher Integration' (Protocol in workflow.md)
 
 ## Phase 4: Testing, Example Config, and Documentation
-- [ ] Task: Unit & End-to-End Integration Tests
-    - [ ] Write integration test simulating a VS Code client connecting over WebSocket and Stdio, exchanging handshake, running prompt, approving tool, and receiving streaming response
-    - [ ] Verify complete build with `go build ./...` and `go test ./...`
-- [ ] Task: Documentation & Example Configuration
-    - [ ] Create example configuration in `examples/vscode-ahp/config.yaml` with README instructions for VS Code
-    - [ ] Update `AGENTS.md` and `README.md` with AHP flags, architecture, and protocol usage
-- [ ] Task: Conductor - User Manual Verification 'Testing, Example Config, and Documentation' (Protocol in workflow.md)
+- [x] Task: Unit & End-to-End Integration Tests
+    - [x] Write integration test simulating a VS Code client connecting over WebSocket and Stdio, exchanging handshake, running prompt, approving tool, and receiving streaming response
+    - [x] Verify complete build with `go build ./...` and `go test ./...`
+- [x] Task: Documentation & Example Configuration
+    - [x] Create example configuration in `examples/vscode-ahp/config.yaml` with README instructions for VS Code
+    - [x] Update `AGENTS.md` and `README.md` with AHP flags, architecture, and protocol usage
+- [x] Task: Conductor - User Manual Verification 'Testing, Example Config, and Documentation' (Protocol in workflow.md)

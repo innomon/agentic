@@ -40,6 +40,8 @@ go mod tidy
 | `-console` | Enable console launcher | `false` |
 | `-webui` | Enable Web UI launcher | `false` |
 | `-openclaw` | Enable OpenClaw WebSocket gateway | `false` |
+| `-ahp` | Enable VS Code Agent Host Protocol launcher | `false` |
+| `-ahp-stdio` | Run VS Code Agent Host Protocol over stdio | `false` |
 | `-a2a` | Enable A2A launcher | `false` |
 | `-api` | Enable REST API launcher | `true` |
 | `-port` | Port to listen on | `8080` |
@@ -106,6 +108,14 @@ agentic/
 │   ├── prolog-memory/           # Logic-based Prolog knowledge example
 │   └── ml/                      # Local embedded LLM example
 ├── pkg/
+│   ├── ahp/                     # VS Code Agent Host Protocol (AHP) implementation
+│   │   ├── protocol/            # JSON-RPC 2.0 schemas & framing codec
+│   │   ├── session/             # Multi-client session state & pub/sub broadcaster
+│   │   ├── bridge/              # ADK agent invocation & streaming bridge
+│   │   ├── tools/               # Client-contributed tool proxy & server catalog
+│   │   ├── server/              # WebSocket & HTTP transport handlers
+│   │   ├── stdio/               # Subprocess stdio transport runner
+│   │   └── launcher/            # Web sublauncher for AHP
 │   ├── fsread/                  # Filesystem tool (fs_read)
 │   ├── compreg/
 │   │   └── compreg.go           # Global component register (shared map)
@@ -427,3 +437,20 @@ go build -o clawgate ./cmd/clawgate/
 # Integrated
 ./agentic -openclaw web
 ```
+
+## VS Code Agent Host Protocol (AHP)
+
+The Microsoft VS Code Agent Host Protocol (AHP) enables running `agentic` as an external Agent Host daemon or subprocess, supporting bi-directional streaming (text and thoughts), client-contributed editor tools, interactive tool approvals, and multi-client session synchronization.
+
+```bash
+# Daemon mode (WebSocket / HTTP at /ahp)
+./agentic examples/vscode-ahp/config.yaml -ahp -port 8080
+
+# Subprocess mode over Stdio framing
+./agentic examples/vscode-ahp/config.yaml ahp-stdio
+# or with CLI flag
+./agentic examples/vscode-ahp/config.yaml -ahp-stdio
+```
+
+For configuration schemas and editor settings, see the [examples/vscode-ahp](examples/vscode-ahp/README.md) directory.
+
