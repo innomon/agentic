@@ -10,3 +10,4 @@
 - **WASM Runtime**: wazero
 - **Logic Engine**: Prolog (`ichiban/prolog`)
 - **OKF Engine**: `pkg/okf` package implementing deterministic RAG chunking, full-text indexing, and taxonomy management.
+- **Editor Protocols**: VS Code Agent Host Protocol (AHP) engine (`pkg/ahp`) implementing JSON-RPC 2.0, dual WebSocket/Stdio transports, client-contributed tool proxying, and streaming over ADK-Go runner.
