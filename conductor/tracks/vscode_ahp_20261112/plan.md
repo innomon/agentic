@@ -15,17 +15,17 @@ Implement Microsoft VS Code Agent Host Protocol (AHP) support in `agentic`, enab
 - [x] Task: Conductor - User Manual Verification 'Protocol Types, JSON-RPC Engine, and State Channels' (Protocol in workflow.md)
 
 ## Phase 2: ADK Agent Bridge and Tool Proxy Integration
-- [ ] Task: Build ADK Agent Bridge (`pkg/ahp/bridge/`)
-    - [ ] Create adapter bridging AHP session events to ADK runner invocations
-    - [ ] Implement bi-directional streaming: capture model thoughts, text generation deltas, and execution status
-    - [ ] Implement interactive tool call approval interception and resolution
-    - [ ] Add unit tests for agent execution lifecycle and approval flows
-- [ ] Task: Implement Client-Contributed Tools & Server Tool Registry (`pkg/ahp/tools/`)
-    - [ ] Build dynamic client tool proxy allowing VS Code editor tools (file operations, terminal, diagnostics) to be invoked as ADK tools
-    - [ ] Implement client tool execution roundtrip over AHP channel with timeouts and error handling
-    - [ ] Expose server-side tools (OKF, filesystem, sandbox, web search) in AHP capability advertisement
-    - [ ] Add unit tests for client-contributed tool registration and proxy execution
-- [ ] Task: Conductor - User Manual Verification 'ADK Agent Bridge and Tool Proxy Integration' (Protocol in workflow.md)
+- [x] Task: Build ADK Agent Bridge (`pkg/ahp/bridge/`)
+    - [x] Create adapter bridging AHP session events to ADK runner invocations
+    - [x] Implement bi-directional streaming: capture model thoughts, text generation deltas, and execution status
+    - [x] Implement interactive tool call approval interception and resolution
+    - [x] Add unit tests for agent execution lifecycle and approval flows
+- [x] Task: Implement Client-Contributed Tools & Server Tool Registry (`pkg/ahp/tools/`)
+    - [x] Build dynamic client tool proxy allowing VS Code editor tools (file operations, terminal, diagnostics) to be invoked as ADK tools
+    - [x] Implement client tool execution roundtrip over AHP channel with timeouts and error handling
+    - [x] Expose server-side tools (OKF, filesystem, sandbox, web search) in AHP capability advertisement
+    - [x] Add unit tests for client-contributed tool registration and proxy execution
+- [x] Task: Conductor - User Manual Verification 'ADK Agent Bridge and Tool Proxy Integration' (Protocol in workflow.md)
 
 ## Phase 3: Transports (WebSocket & Stdio) and Launcher Integration
 - [ ] Task: Implement WebSocket and HTTP Transport Server (`pkg/ahp/server/`)
