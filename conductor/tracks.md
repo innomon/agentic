@@ -31,4 +31,4 @@
 ---
 
 - [x] **Track: upgrade agentic to latest adk go-sdk https://github.com/google/adk-go/releases#release-v2.8.0**
-*Link: [./tracks/adk_upgrade_v280_20261121/](./tracks/adk_upgrade_v280_20261121/)*
+*Link: [./archive/adk_upgrade_v280_20261121/](./archive/adk_upgrade_v280_20261121/)*
