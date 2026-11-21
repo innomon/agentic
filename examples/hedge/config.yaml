@@ -3,7 +3,7 @@ root_agent: master_trader
 models:
   gemini-flash:
     provider: gemini
-    model_id: gemini-flash-latest
+    model_id: gemini-2.0-flash
     api_key: ${GOOGLE_API_KEY}
     default: true
 

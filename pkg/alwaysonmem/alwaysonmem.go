@@ -2,6 +2,8 @@ package alwaysonmem
 
 import (
 	"context"
+	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -12,45 +14,90 @@ import (
 	"time"
 
 	"github.com/innomon/agentic/pkg/registry"
-	"gorm.io/driver/sqlite"
-	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
+	"sqlite-p2p/pkg/p2p"
 )
 
 type Memory struct {
-	ID           uint    `gorm:"primaryKey;autoIncrement" json:"id"`
-	Source       string  `gorm:"default:''" json:"source"`
-	RawText      string  `gorm:"not null" json:"raw_text"`
-	Summary      string  `gorm:"not null" json:"summary"`
-	Entities     string  `gorm:"default:'[]'" json:"entities"`
-	Topics       string  `gorm:"default:'[]'" json:"topics"`
-	Connections  string  `gorm:"default:'[]'" json:"connections"`
-	Importance   float64 `gorm:"default:0.5" json:"importance"`
-	CreatedAt    string  `gorm:"not null" json:"created_at"`
-	Consolidated int     `gorm:"default:0" json:"consolidated"`
+	ID           uint    `json:"id"`
+	Source       string  `json:"source"`
+	RawText      string  `json:"raw_text"`
+	Summary      string  `json:"summary"`
+	Entities     string  `json:"entities"`
+	Topics       string  `json:"topics"`
+	Connections  string  `json:"connections"`
+	Importance   float64 `json:"importance"`
+	CreatedAt    string  `json:"created_at"`
+	Consolidated int     `json:"consolidated"`
 }
 
 type Consolidation struct {
-	ID        uint   `gorm:"primaryKey;autoIncrement" json:"id"`
-	SourceIDs string `gorm:"not null" json:"source_ids"`
-	Summary   string `gorm:"not null" json:"summary"`
-	Insight   string `gorm:"not null" json:"insight"`
-	CreatedAt string `gorm:"not null" json:"created_at"`
+	ID        uint   `json:"id"`
+	SourceIDs string `json:"source_ids"`
+	Summary   string `json:"summary"`
+	Insight   string `json:"insight"`
+	CreatedAt string `json:"created_at"`
 }
 
 type ProcessedFile struct {
-	Path        string `gorm:"primaryKey" json:"path"`
-	ProcessedAt string `gorm:"not null" json:"processed_at"`
+	Path        string `json:"path"`
+	ProcessedAt string `json:"processed_at"`
 }
 
+const alwaysOnMemDDL = `
+CREATE TABLE IF NOT EXISTS memories (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	source TEXT DEFAULT '',
+	raw_text TEXT NOT NULL,
+	summary TEXT NOT NULL,
+	entities TEXT DEFAULT '[]',
+	topics TEXT DEFAULT '[]',
+	connections TEXT DEFAULT '[]',
+	importance REAL DEFAULT 0.5,
+	created_at TEXT NOT NULL,
+	consolidated INTEGER DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS consolidations (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	source_ids TEXT NOT NULL,
+	summary TEXT NOT NULL,
+	insight TEXT NOT NULL,
+	created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS processed_files (
+	path TEXT PRIMARY KEY,
+	processed_at TEXT NOT NULL
+);
+`
+
 var (
-	dbInstance *gorm.DB
+	p2pEngine  *p2p.Engine
+	dbInstance *sql.DB
 	dbOnce     sync.Once
+	dbMu       sync.Mutex
 	dbErr      error
 )
 
-// GetDB returns the singleton GORM database instance for memory storage.
-func GetDB() (*gorm.DB, error) {
+func parseSwarmTopic(raw string) [32]byte {
+	var topic [32]byte
+	clean := strings.TrimSpace(raw)
+	if clean == "" {
+		return topic
+	}
+	if len(clean) == 64 {
+		if decoded, err := hex.DecodeString(clean); err == nil && len(decoded) == 32 {
+			copy(topic[:], decoded)
+			return topic
+		}
+	}
+	copy(topic[:], []byte(clean))
+	return topic
+}
+
+// GetDB returns the singleton sqlite-p2p database instance for memory storage.
+func GetDB() (*sql.DB, error) {
+	dbMu.Lock()
+	defer dbMu.Unlock()
+
 	dbOnce.Do(func() {
 		dbPath := os.Getenv("MEMORY_DB")
 		if dbPath == "" {
@@ -60,27 +107,40 @@ func GetDB() (*gorm.DB, error) {
 			dbPath = filepath.Join(registry.BasePath, dbPath)
 		}
 
-		db, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{
-			Logger: logger.Default.LogMode(logger.Silent),
+		engine, err := p2p.OpenEngine(p2p.EngineOptions{
+			DBPath:     dbPath,
+			EnableWAL:  true,
+			SwarmTopic: parseSwarmTopic(os.Getenv("MEMORY_SWARM_TOPIC")),
 		})
 		if err != nil {
-			dbErr = fmt.Errorf("failed to open sqlite db at %s: %w", dbPath, err)
+			dbErr = fmt.Errorf("failed to open sqlite-p2p db at %s: %w", dbPath, err)
 			return
 		}
 
-		if err := db.AutoMigrate(&Memory{}, &Consolidation{}, &ProcessedFile{}); err != nil {
-			dbErr = fmt.Errorf("failed to auto-migrate tables: %w", err)
+		if _, err := engine.DB().Exec(alwaysOnMemDDL); err != nil {
+			_ = engine.Close()
+			dbErr = fmt.Errorf("failed to initialize tables: %w", err)
 			return
 		}
 
-		dbInstance = db
+		p2pEngine = engine
+		dbInstance = engine.DB()
 	})
 	return dbInstance, dbErr
 }
 
-// ResetDBForTest resets the once guard if needed.
+// SetDBPath sets the database path and resets the singleton guard for testing.
 func SetDBPath(path string) {
-	os.Setenv("MEMORY_DB", path)
+	dbMu.Lock()
+	defer dbMu.Unlock()
+	if p2pEngine != nil {
+		_ = p2pEngine.Close()
+		p2pEngine = nil
+	}
+	dbInstance = nil
+	dbErr = nil
+	dbOnce = sync.Once{}
+	_ = os.Setenv("MEMORY_DB", path)
 }
 
 func storeMemoryHandler(_ context.Context, args map[string]any) (any, error) {
@@ -102,26 +162,19 @@ func storeMemoryHandler(_ context.Context, args map[string]any) (any, error) {
 
 	entitiesJSON := marshalSlice(args["entities"])
 	topicsJSON := marshalSlice(args["topics"])
-
 	now := time.Now().UTC().Format(time.RFC3339)
-	mem := Memory{
-		Source:       source,
-		RawText:      rawText,
-		Summary:      summary,
-		Entities:     entitiesJSON,
-		Topics:       topicsJSON,
-		Connections:  "[]",
-		Importance:   importance,
-		CreatedAt:    now,
-		Consolidated: 0,
-	}
 
-	if err := db.Create(&mem).Error; err != nil {
+	res, err := db.Exec(`
+		INSERT INTO memories (source, raw_text, summary, entities, topics, connections, importance, created_at, consolidated)
+		VALUES (?, ?, ?, ?, ?, '[]', ?, ?, 0)
+	`, source, rawText, summary, entitiesJSON, topicsJSON, importance, now)
+	if err != nil {
 		return nil, fmt.Errorf("failed to store memory: %w", err)
 	}
+	lastID, _ := res.LastInsertId()
 
 	return map[string]any{
-		"memory_id": mem.ID,
+		"memory_id": uint(lastID),
 		"status":    "stored",
 		"summary":   summary,
 	}, nil
@@ -133,13 +186,23 @@ func readAllMemoriesHandler(_ context.Context, _ map[string]any) (any, error) {
 		return nil, err
 	}
 
-	var rows []Memory
-	if err := db.Order("created_at desc").Limit(50).Find(&rows).Error; err != nil {
+	rows, err := db.Query(`
+		SELECT id, source, summary, entities, topics, importance, connections, created_at, consolidated
+		FROM memories
+		ORDER BY created_at DESC
+		LIMIT 50
+	`)
+	if err != nil {
 		return nil, fmt.Errorf("failed to query memories: %w", err)
 	}
+	defer rows.Close()
 
 	var memories []map[string]any
-	for _, r := range rows {
+	for rows.Next() {
+		var r Memory
+		if err := rows.Scan(&r.ID, &r.Source, &r.Summary, &r.Entities, &r.Topics, &r.Importance, &r.Connections, &r.CreatedAt, &r.Consolidated); err != nil {
+			return nil, err
+		}
 		memories = append(memories, map[string]any{
 			"id":           r.ID,
 			"source":       r.Source,
@@ -156,7 +219,7 @@ func readAllMemoriesHandler(_ context.Context, _ map[string]any) (any, error) {
 	return map[string]any{
 		"memories": memories,
 		"count":    len(memories),
-	}, nil
+	}, rows.Err()
 }
 
 func readUnconsolidatedMemoriesHandler(_ context.Context, _ map[string]any) (any, error) {
@@ -165,13 +228,24 @@ func readUnconsolidatedMemoriesHandler(_ context.Context, _ map[string]any) (any
 		return nil, err
 	}
 
-	var rows []Memory
-	if err := db.Where("consolidated = ?", 0).Order("created_at desc").Limit(10).Find(&rows).Error; err != nil {
+	rows, err := db.Query(`
+		SELECT id, summary, entities, topics, importance, created_at
+		FROM memories
+		WHERE consolidated = 0
+		ORDER BY created_at DESC
+		LIMIT 10
+	`)
+	if err != nil {
 		return nil, fmt.Errorf("failed to query unconsolidated memories: %w", err)
 	}
+	defer rows.Close()
 
 	var memories []map[string]any
-	for _, r := range rows {
+	for rows.Next() {
+		var r Memory
+		if err := rows.Scan(&r.ID, &r.Summary, &r.Entities, &r.Topics, &r.Importance, &r.CreatedAt); err != nil {
+			return nil, err
+		}
 		memories = append(memories, map[string]any{
 			"id":         r.ID,
 			"summary":    r.Summary,
@@ -185,7 +259,7 @@ func readUnconsolidatedMemoriesHandler(_ context.Context, _ map[string]any) (any
 	return map[string]any{
 		"memories": memories,
 		"count":    len(memories),
-	}, nil
+	}, rows.Err()
 }
 
 func storeConsolidationHandler(_ context.Context, args map[string]any) (any, error) {
@@ -201,18 +275,13 @@ func storeConsolidationHandler(_ context.Context, args map[string]any) (any, err
 	sourceIDsJSON, _ := json.Marshal(sourceIDs)
 	now := time.Now().UTC().Format(time.RFC3339)
 
-	cons := Consolidation{
-		SourceIDs: string(sourceIDsJSON),
-		Summary:   summary,
-		Insight:   insight,
-		CreatedAt: now,
-	}
-
-	if err := db.Create(&cons).Error; err != nil {
+	if _, err := db.Exec(`
+		INSERT INTO consolidations (source_ids, summary, insight, created_at)
+		VALUES (?, ?, ?, ?)
+	`, string(sourceIDsJSON), summary, insight, now); err != nil {
 		return nil, fmt.Errorf("failed to store consolidation: %w", err)
 	}
 
-	// Update connections if provided
 	if rawConns, ok := args["connections"].([]any); ok {
 		for _, c := range rawConns {
 			if connMap, ok := c.(map[string]any); ok {
@@ -225,10 +294,20 @@ func storeConsolidationHandler(_ context.Context, args map[string]any) (any, err
 				}
 			}
 		}
+	} else if typedConns, ok := args["connections"].([]map[string]any); ok {
+		for _, connMap := range typedConns {
+			fromID := getIntFromMap(connMap, "from_id")
+			toID := getIntFromMap(connMap, "to_id")
+			rel, _ := connMap["relationship"].(string)
+			if fromID > 0 && toID > 0 {
+				addConnection(db, uint(fromID), uint(toID), rel)
+				addConnection(db, uint(toID), uint(fromID), rel)
+			}
+		}
 	}
 
-	if len(sourceIDs) > 0 {
-		db.Model(&Memory{}).Where("id IN ?", sourceIDs).Update("consolidated", 1)
+	for _, sid := range sourceIDs {
+		_, _ = db.Exec(`UPDATE memories SET consolidated = 1 WHERE id = ?`, sid)
 	}
 
 	return map[string]any{
@@ -244,13 +323,23 @@ func readConsolidationHistoryHandler(_ context.Context, _ map[string]any) (any, 
 		return nil, err
 	}
 
-	var rows []Consolidation
-	if err := db.Order("created_at desc").Limit(10).Find(&rows).Error; err != nil {
+	rows, err := db.Query(`
+		SELECT summary, insight, source_ids, created_at
+		FROM consolidations
+		ORDER BY created_at DESC
+		LIMIT 10
+	`)
+	if err != nil {
 		return nil, fmt.Errorf("failed to read consolidations: %w", err)
 	}
+	defer rows.Close()
 
 	var consolidations []map[string]any
-	for _, r := range rows {
+	for rows.Next() {
+		var r Consolidation
+		if err := rows.Scan(&r.Summary, &r.Insight, &r.SourceIDs, &r.CreatedAt); err != nil {
+			return nil, err
+		}
 		consolidations = append(consolidations, map[string]any{
 			"summary":    r.Summary,
 			"insight":    r.Insight,
@@ -262,7 +351,7 @@ func readConsolidationHistoryHandler(_ context.Context, _ map[string]any) (any, 
 	return map[string]any{
 		"consolidations": consolidations,
 		"count":          len(consolidations),
-	}, nil
+	}, rows.Err()
 }
 
 func getMemoryStatsHandler(_ context.Context, _ map[string]any) (any, error) {
@@ -275,9 +364,9 @@ func getMemoryStatsHandler(_ context.Context, _ map[string]any) (any, error) {
 	var unconsolidated int64
 	var consolidations int64
 
-	db.Model(&Memory{}).Count(&total)
-	db.Model(&Memory{}).Where("consolidated = ?", 0).Count(&unconsolidated)
-	db.Model(&Consolidation{}).Count(&consolidations)
+	_ = db.QueryRow(`SELECT COUNT(1) FROM memories`).Scan(&total)
+	_ = db.QueryRow(`SELECT COUNT(1) FROM memories WHERE consolidated = 0`).Scan(&unconsolidated)
+	_ = db.QueryRow(`SELECT COUNT(1) FROM consolidations`).Scan(&consolidations)
 
 	return map[string]any{
 		"total_memories": total,
@@ -298,12 +387,12 @@ func deleteMemoryHandler(_ context.Context, args map[string]any) (any, error) {
 	}
 
 	var count int64
-	db.Model(&Memory{}).Where("id = ?", mid).Count(&count)
+	_ = db.QueryRow(`SELECT COUNT(1) FROM memories WHERE id = ?`, mid).Scan(&count)
 	if count == 0 {
 		return map[string]any{"status": "not_found", "memory_id": mid}, nil
 	}
 
-	db.Where("id = ?", mid).Delete(&Memory{})
+	_, _ = db.Exec(`DELETE FROM memories WHERE id = ?`, mid)
 	return map[string]any{"status": "deleted", "memory_id": mid}, nil
 }
 
@@ -314,11 +403,11 @@ func clearAllMemoriesHandler(_ context.Context, args map[string]any) (any, error
 	}
 
 	var memCount int64
-	db.Model(&Memory{}).Count(&memCount)
+	_ = db.QueryRow(`SELECT COUNT(1) FROM memories`).Scan(&memCount)
 
-	db.Exec("DELETE FROM memories")
-	db.Exec("DELETE FROM consolidations")
-	db.Exec("DELETE FROM processed_files")
+	_, _ = db.Exec("DELETE FROM memories")
+	_, _ = db.Exec("DELETE FROM consolidations")
+	_, _ = db.Exec("DELETE FROM processed_files")
 
 	filesDeleted := 0
 	if inboxPath, ok := args["inbox_path"].(string); ok && inboxPath != "" {
@@ -379,6 +468,12 @@ func parseIDList(v any) []uint {
 				ids = append(ids, id)
 			}
 		}
+	case []uint:
+		for _, item := range val {
+			if item > 0 {
+				ids = append(ids, item)
+			}
+		}
 	case []int:
 		for _, item := range val {
 			if item > 0 {
@@ -421,21 +516,21 @@ func toUint(v any) uint {
 	return 0
 }
 
-func addConnection(db *gorm.DB, fromID, toID uint, relationship string) {
-	var mem Memory
-	if err := db.First(&mem, fromID).Error; err != nil {
+func addConnection(db *sql.DB, fromID, toID uint, relationship string) {
+	var connStr string
+	if err := db.QueryRow(`SELECT connections FROM memories WHERE id = ?`, fromID).Scan(&connStr); err != nil {
 		return
 	}
 	var existing []map[string]any
-	if mem.Connections != "" {
-		_ = json.Unmarshal([]byte(mem.Connections), &existing)
+	if connStr != "" {
+		_ = json.Unmarshal([]byte(connStr), &existing)
 	}
 	existing = append(existing, map[string]any{
 		"linked_to":    toID,
 		"relationship": relationship,
 	})
 	b, _ := json.Marshal(existing)
-	db.Model(&mem).Update("connections", string(b))
+	_, _ = db.Exec(`UPDATE memories SET connections = ? WHERE id = ?`, string(b), fromID)
 }
 
 func init() {

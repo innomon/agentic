@@ -1,6 +1,6 @@
 # Agentic
 
-A config-driven agentic framework built on Google's [ADK-Go](https://github.com/google/adk-go). Define agents, models, tools, and workflows entirely in YAML — extend with WebAssembly plugins, no recompilation needed.
+A config-driven agentic framework built on Google's [ADK-Go v2.8.0](https://github.com/google/adk-go/releases/tag/v2.8.0) (`google.golang.org/adk/v2`). Define agents, models, tools, and workflows entirely in YAML — extend with WebAssembly plugins, no recompilation needed.
 
 **Work In Progress: Do not use yet**
 
@@ -14,10 +14,11 @@ For more detailed technical documentation and architectural guides, see [docs/RE
 - **WebAssembly Extensions**: Sandboxed WASM tools and agents via wazero with security policies, OCI registry support, and per-invocation isolation
 - **MCP Integration**: Connect agents to external [Model Context Protocol](https://modelcontextprotocol.io/) servers for dynamic tool discovery
 - **Role-Based Routing**: Route users to agents based on database-stored roles with admin config override and contextual disambiguation
-- **Persistent Memory**: Database-backed conversation memory (PostgreSQL, SQLite)
+- **Persistent & P2P Replicated Storage (`sqlite-p2p`)**: Pure-Go SQLite persistence with optional Hyperswarm peer-to-peer replication across sessions, conversation memories, user profiles, and GnoVM state
+- **HippoRAG Associative Memory & Multi-Hop Retrieval**: Neurobiologically-inspired long-term associative memory using OpenIE graph extraction, dense synonymy embeddings, and Personalized PageRank (PPR) spreading activation backed by decentralized [sqlite-p2p](https://github.com/innomon/sqlite-p2p) replication
 - **Logic-Based Memory**: Prolog-powered knowledge base with fact assertion, logical queries, and inference via [ichiban/prolog](https://github.com/ichiban/prolog)
 - **JWT Authentication**: Optional RS256 JWT verification middleware
-- **User Profile Database**: GORM-backed user management with JSONB profile/metadata
+- **User Profile Database**: `sqlite-p2p`-backed user management with JSON profile/metadata
 - **OpenAI-Compatible Proxy**: Drop-in proxy for OpenAI API consumers
 - **Evaluation Utility**: Automated benchmarking of agent workflows for cost, latency, and quality using meta-agents and CLI skills
 - **VS Code Agent Host Protocol (AHP)**: External Agent Host daemon or subprocess for VS Code with dual WebSocket/Stdio transports, streaming text & thoughts, client-contributed tool proxying, interactive approvals, and multi-client state synchronization
@@ -148,6 +149,9 @@ Flags:
   -webui            Browser-based UI
   -a2a              REST API (A2A)
   -openclaw         OpenClaw WebSocket gateway
+  -ahp              VS Code Agent Host Protocol (WebSocket/HTTP daemon)
+  -ahp-stdio        VS Code Agent Host Protocol over stdio
+  -export-graph     Export workflow DAGs to Mermaid format and exit
   -run "message"    Run a single message and exit
   -host             Host for API/WebUI (e.g. local IP)
   -port             Port to listen on (default: 8080)
@@ -167,6 +171,7 @@ Pre-built use-case configurations in `examples/`:
 | [farmer](examples/farmer/) | Organic farming advisor (India) | `./agentic -console examples/farmer/config.yaml` |
 | [routing](examples/routing/) | Role-based user routing | `./agentic -console examples/routing/config.yaml` |
 | [search](examples/search/) | Web search via Google Search | `./agentic -console examples/search/config.yaml` |
+| [hipporag](examples/hipporag/) | HippoRAG associative memory & multi-hop retrieval | `./agentic -console examples/hipporag/config.yaml` |
 | [hedge](examples/hedge/) | Multi-agent trading committee (MCP) | `./agentic -console examples/hedge/config.yaml` |
 | [wasm-sequential](examples/wasm-sequential/) | WASM orchestrator agent | `./agentic -console examples/wasm-sequential/config.yaml` |
 | [wasm-loop](examples/wasm-loop/) | WASM iterative refinement loop | `./agentic -console examples/wasm-loop/config.yaml` |
@@ -305,9 +310,49 @@ agents:
 | `sequential` | Executes sub-agents once in order |
 | `parallel` | Executes sub-agents concurrently |
 | `loop` | Repeatedly executes sub-agents |
+| `workflow` | ADK 2.0 Graph / DAG workflow agent with conditional edges, retries, and sub-workflows |
+| `route_generator` | Dynamic route emitter for conditional workflow edges |
 | `routing` | Role-based user routing with disambiguation |
 | `wasm` | WebAssembly agent via wazero |
 | `gnogent` | Deterministic GnoVM agent (no LLM) |
+
+#### Graph Workflow (`type: workflow`)
+
+Define multi-step and cyclic graph workflows using the ADK 2.0 workflow engine:
+
+```yaml
+agents:
+  MainGraphWorkflow:
+    type: workflow
+    description: "Graph workflow with conditional routing, retries, and sub-workflows"
+    nodes:
+      - name: classify
+        agent: ClassifierAgent
+        retries: 2
+      - name: question_handler
+        agent: QuestionAgent
+      - name: summary_flow
+        sub_workflow: SummarySubWorkflow
+      - name: default_handler
+        agent: DefaultAgent
+    edges:
+      - from: START
+        to: classify
+      - from: classify
+        to: question_handler
+        route: "question"
+      - from: classify
+        to: summary_flow
+        route: "summary"
+      - from: classify
+        to: default_handler
+        route: "DEFAULT"
+```
+
+- **Node Targets**: Each node references an `agent`, `sub_workflow`, `tool`, or `wasm` tool.
+- **Node Retries**: Setting `retries: N` configures `workflow.DefaultRetryConfig()` with `MaxAttempts = N + 1`.
+- **Relative Path Compliance (ADK v2.8.0+)**: Workflow node and edge references must use relative identifiers/paths; absolute paths are rejected during configuration validation.
+- **Mermaid Export**: Run `./agentic -export-graph examples/graph-workflow/config.yaml` to export workflows as Mermaid diagrams.
 
 #### Workflow Examples
 
@@ -365,7 +410,7 @@ See [examples/routing/](examples/routing/) for a complete example.
 
 #### Deterministic GnoVM Agent
 
-Runs agents entirely through GnoVM logic — no LLM required. User input is processed deterministically through the GnoVM brain, which manages mood, friendship, and personality state persisted to Postgres.
+Runs agents entirely through GnoVM logic — no LLM required. User input is processed deterministically through the GnoVM brain, which manages mood, friendship, and personality state persisted to `sqlite-p2p`.
 
 ```yaml
 agents:
@@ -373,8 +418,9 @@ agents:
     type: gnogent
     description: Stateful deterministic agent powered by GnoVM
     database:
-      dsn: postgres://user:pass@localhost/mydb
-      auto_migrate: true
+      db_path: ./data/gnogent.db
+      enable_wal: true
+      swarm_topic: "gnogent-swarm" # Optional P2P replication
     gnovm:
       source_file: ./gno/agent.gno
       pkg_path: gno.land/p/agent
@@ -382,8 +428,9 @@ agents:
 
 | Field | Description | Required |
 |-------|-------------|----------|
-| `database.dsn` | PostgreSQL connection string | Yes |
-| `database.auto_migrate` | Auto-create schema on startup | No |
+| `database.db_path` | SQLite database file path (or `:memory:`, fallback: `database.dsn`) | Yes |
+| `database.enable_wal` | Enable SQLite WAL mode | No |
+| `database.swarm_topic` | Hyperswarm topic for P2P state replication | No |
 | `gnovm.source_file` | Path to `.gno` source file | Yes |
 | `gnovm.pkg_path` | GnoVM package path (default: `gno.land/p/agent`) | No |
 
@@ -422,13 +469,13 @@ registry.RegisterToolHandler("get_weather", func(ctx context.Context, args map[s
 |------|-------------|
 | `builtin` | Default — Go-registered handler (e.g., `fs_read`) |
 | `gemini` | Gemini built-in tools (e.g., `google_search`) |
-| `userdb` | GORM-backed user profile CRUD |
+| `userdb` | `sqlite-p2p`-backed user profile CRUD |
 | `wasm` | Sandboxed WebAssembly module |
 | `mcp` | Remote tools via MCP server (Streamable HTTP transport) |
 
 #### UserDB Tool Type
 
-GORM-backed user profile management:
+`sqlite-p2p`-backed user profile management:
 
 ```yaml
 tools:
@@ -439,9 +486,9 @@ tools:
     parameters:
       user_id: {type: string, required: true}
     db:
-      driver: postgres
-      dsn: postgres://user:pass@localhost/mydb
-      auto_migrate: true
+      db_path: ./data/users.db
+      enable_wal: true
+      swarm_topic: "users-swarm" # Optional P2P replication
     admin_users: [admin1]
 ```
 
@@ -504,6 +551,7 @@ agents:
     model: gemini-flash
     mcp_toolsets:
       - endpoint: "${MCP_SERVER_URL:-http://localhost:8082}/mcp"
+        tool_name_prefix: "docs" # Optional: exposes tools as "<prefix>_<name>" (ADK v2.8.0+)
     instruction: |
       You are an assistant with access to external tools.
 ```
@@ -511,6 +559,7 @@ agents:
 | Field | Description | Required |
 |-------|-------------|----------|
 | `endpoint` | MCP server URL (Streamable HTTP transport) | Yes |
+| `tool_name_prefix` | Optional prefix prepended to exposed tool names (`<prefix>_<name>`) | No |
 
 Endpoints support environment variable expansion with defaults using `${VAR:-default}` syntax.
 
@@ -612,59 +661,55 @@ func init() {
 
 ### Session Configuration
 
-Session stores active conversation state. Defaults to in-memory.
+Session stores active conversation state. Defaults to in-memory, with persistent and P2P-replicated sessions powered by `sqlite-p2p`.
 
 ```yaml
 session:
-  provider: database
-  driver: postgres
-  dsn: postgres://user:pass@localhost/mydb
-  auto_migrate: true
+  provider: sqlite-p2p # or database, gnogent
+  db_path: ./data/sessions.db
+  enable_wal: true
+  swarm_topic: "sessions-swarm" # Optional P2P replication
 ```
 
 | Field | Description | Required |
 |-------|-------------|----------|
-| `provider` | `inmemory` (default), `database`, `gnogent`, or `vertexai` | No |
-| `driver` | `postgres` or `sqlite` | Yes (for `database`) |
-| `dsn` | Connection string | Yes (for `database`) |
-| `auto_migrate` | Auto-create schema | No |
+| `provider` | `inmemory` (default), `sqlite-p2p`, `database`, `gnogent`, or `vertexai` | No |
+| `db_path` | Path to SQLite file or `:memory:` (fallback: `dsn`) | Yes (for `sqlite-p2p`/`database`/`gnogent`) |
+| `enable_wal` | Enable SQLite WAL mode | No |
+| `swarm_topic` | Optional Hyperswarm topic for P2P replication | No |
 | `project` | GCP project ID | Yes (for `vertexai`) |
 | `location` | GCP region | Yes (for `vertexai`) |
 | `reasoning_engine` | Reasoning Engine resource | Yes (for `vertexai`) |
 
-```yaml
-# Gnogent provider (Postgres-backed with GnoVM session tables):
-session:
-  provider: gnogent
-  dsn: postgres://user:pass@localhost/mydb
-  auto_migrate: true
-```
-
 ### Memory Configuration
 
-Memory stores agent conversation history. Defaults to in-memory.
+Memory stores agent conversation history. Defaults to in-memory. All built-in memory providers (`inmemory`, `sqlite-p2p`, `database`, `hipporag`, `prolog`, `gnogent`) implement both `memory.Service` (`AddSessionToMemory`, `SearchMemory`) and ADK v2.8.0's `memory.EventAdder` (`AddEventsToMemory`) for incremental event ingestion, thought-part exclusion, and Unicode word boundary matching.
 
 ```yaml
 memory:
-  provider: database
-  driver: postgres
-  dsn: postgres://user:pass@localhost/mydb
-  auto_migrate: true
+  provider: sqlite-p2p # or database, gnogent
+  db_path: ./data/memory.db
+  enable_wal: true
+  swarm_topic: "memory-swarm" # Optional P2P replication
 ```
 
 | Field | Description | Required |
 |-------|-------------|----------|
-| `provider` | `inmemory` (default), `database`, `gnogent`, or `prolog` | No |
-| `driver` | `postgres` or `sqlite` | Yes (for `database`) |
-| `dsn` | Connection string | Yes (for `database`) |
-| `auto_migrate` | Auto-create schema | No |
+| `provider` | `inmemory` (default), `sqlite-p2p`, `database`, `gnogent`, `prolog`, or `hipporag` | No |
+| `db_path` | Path to SQLite file or `:memory:` (fallback: `dsn`) | Yes (for `sqlite-p2p`/`database`/`gnogent`/`hipporag`) |
+| `enable_wal` | Enable SQLite WAL mode | No |
+| `swarm_topic` | Optional Hyperswarm topic for P2P replication | No |
 
 ```yaml
-# Gnogent provider (Postgres-backed with GnoVM memory tables):
+# HippoRAG provider (associative memory & multi-hop retrieval with sqlite-p2p):
 memory:
-  provider: gnogent
-  dsn: postgres://user:pass@localhost/mydb
-  auto_migrate: true
+  provider: hipporag
+  db_path: ./data/hipporag.db
+  enable_wal: true
+  swarm_topic: "my-swarm-topic" # Optional P2P replication across agents
+  synonymy_threshold: 0.80
+  damping_factor: 0.85
+  top_k: 5
 ```
 
 ```yaml
@@ -763,6 +808,7 @@ agentic/
 │   ├── openclaw/                    # OpenClaw WebSocket gateway
 │   ├── routing/                     # Role-based routing
 │   ├── search/                      # Web search agent
+│   ├── hipporag/                    # HippoRAG associative memory example
 │   ├── prolog-memory/                # Logic-based Prolog knowledge agent
 │   ├── wasm-sequential/             # WASM orchestrator
 │   ├── wasm-loop/                   # WASM refinement loop
@@ -770,6 +816,7 @@ agentic/
 ├── pkg/
 │   ├── auth/                        # JWT verification middleware
 │   ├── fsread/                      # Filesystem tool (fs_read)
+│   ├── hipporag/                    # HippoRAG associative memory & multi-hop retrieval (sqlite-p2p)
 │   ├── compreg/                     # Component register
 │   ├── config/                      # Config file loader
 │   ├── console/                     # Console with @file attachments
@@ -798,5 +845,5 @@ agentic/
 
 ## Prerequisites
 
-- Go 1.24+
+- Go 1.26.10+ (required by `google.golang.org/adk/v2 v2.8.0`)
 - API key for your chosen model provider (Gemini, OpenAI), or Ollama for local models

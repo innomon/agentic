@@ -1,47 +1,64 @@
 package storage
 
 import (
+	"database/sql"
 	"errors"
+	"fmt"
 
 	"github.com/gnolang/gno/tm2/pkg/db"
-	"gorm.io/gorm"
 )
 
-// PostgresDB implements Gno's db.DB interface using GORM.
+// SQLiteDB implements Gno's db.DB interface using *sql.DB (sqlite-p2p).
 type PostgresDB struct {
-	db    *gorm.DB
+	db    *sql.DB
 	table string
 }
 
-func NewPostgresDB(db *gorm.DB, table string) *PostgresDB {
-	return &PostgresDB{db: db, table: table}
+func NewPostgresDB(sqlDB *sql.DB, table string) *PostgresDB {
+	if table == "" {
+		table = "filesys"
+	}
+	if sqlDB != nil {
+		_, _ = sqlDB.Exec(fmt.Sprintf(`
+			CREATE TABLE IF NOT EXISTS %s (
+				path TEXT PRIMARY KEY,
+				metadata TEXT DEFAULT '{}',
+				content BLOB,
+				timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
+			)
+		`, table))
+	}
+	return &PostgresDB{db: sqlDB, table: table}
 }
 
 func (p *PostgresDB) Get(key []byte) ([]byte, error) {
-	var fs FileSys
-	if err := p.db.Table(p.table).Where("path = ?", string(key)).First(&fs).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+	var content []byte
+	err := p.db.QueryRow(fmt.Sprintf(`SELECT content FROM %s WHERE path = ?`, p.table), string(key)).Scan(&content)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
 		return nil, err
 	}
-	return fs.Content, nil
+	return content, nil
 }
 
 func (p *PostgresDB) Has(key []byte) (bool, error) {
 	var count int64
-	if err := p.db.Table(p.table).Where("path = ?", string(key)).Count(&count).Error; err != nil {
+	err := p.db.QueryRow(fmt.Sprintf(`SELECT COUNT(1) FROM %s WHERE path = ?`, p.table), string(key)).Scan(&count)
+	if err != nil {
 		return false, err
 	}
 	return count > 0, nil
 }
 
 func (p *PostgresDB) Set(key, value []byte) error {
-	fs := FileSys{
-		Path:    string(key),
-		Content: value,
-	}
-	return p.db.Table(p.table).Save(&fs).Error
+	_, err := p.db.Exec(fmt.Sprintf(`
+		INSERT INTO %s (path, content)
+		VALUES (?, ?)
+		ON CONFLICT(path) DO UPDATE SET content = excluded.content, timestamp = CURRENT_TIMESTAMP
+	`, p.table), string(key), value)
+	return err
 }
 
 func (p *PostgresDB) SetSync(key, value []byte) error {
@@ -49,7 +66,8 @@ func (p *PostgresDB) SetSync(key, value []byte) error {
 }
 
 func (p *PostgresDB) Delete(key []byte) error {
-	return p.db.Table(p.table).Where("path = ?", string(key)).Delete(&FileSys{}).Error
+	_, err := p.db.Exec(fmt.Sprintf(`DELETE FROM %s WHERE path = ?`, p.table), string(key))
+	return err
 }
 
 func (p *PostgresDB) DeleteSync(key []byte) error {

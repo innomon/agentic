@@ -2,137 +2,291 @@ package storage
 
 import (
 	"context"
-	"database/sql/driver"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"maps"
 	"strings"
 	"time"
+	"unicode"
 
 	"google.golang.org/adk/v2/memory"
 	"google.golang.org/adk/v2/session"
 	"google.golang.org/genai"
-
-	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
-	"gorm.io/gorm/schema"
+	"sqlite-p2p/pkg/p2p"
 )
 
-type gnogentMemoryEntry struct {
-	ID        uint              `gorm:"primaryKey;autoIncrement"`
-	AppName   string            `gorm:"index:idx_gnogent_mem_app_user;not null"`
-	UserID    string            `gorm:"index:idx_gnogent_mem_app_user;not null"`
-	SessionID string            `gorm:"not null"`
-	Author    string
-	Timestamp time.Time
-	Content   gnogentContentJSON `gorm:"type:jsonb"`
-	Words     gnogentWordsJSON   `gorm:"type:jsonb"`
-}
+const gnogentMemoryDDL = `
+CREATE TABLE IF NOT EXISTS gnogent_memory_entries (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	event_id TEXT DEFAULT '',
+	app_name TEXT NOT NULL,
+	user_id TEXT NOT NULL,
+	session_id TEXT NOT NULL,
+	author TEXT DEFAULT '',
+	timestamp DATETIME,
+	content TEXT,
+	words TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_gnogent_mem_app_user ON gnogent_memory_entries(app_name, user_id);
+`
 
-func (gnogentMemoryEntry) TableName() string {
-	return "gnogent_memory_entries"
-}
+var (
+	_ memory.Service    = (*GnogentMemoryService)(nil)
+	_ memory.EventAdder = (*GnogentMemoryService)(nil)
+)
 
 type GnogentMemoryService struct {
-	db *gorm.DB
+	engine *p2p.Engine
+	db     *sql.DB
 }
 
-func NewGnogentMemoryService(db *gorm.DB) *GnogentMemoryService {
+func OpenGnogentMemoryService(opts Options) (*GnogentMemoryService, error) {
+	engine, err := OpenP2PEngine(opts)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open sqlite-p2p memory engine: %w", err)
+	}
+	svc := &GnogentMemoryService{
+		engine: engine,
+		db:     engine.DB(),
+	}
+	if err := svc.AutoMigrate(); err != nil {
+		_ = engine.Close()
+		return nil, fmt.Errorf("failed to initialize gnogent memory schema: %w", err)
+	}
+	return svc, nil
+}
+
+func NewGnogentMemoryService(db *sql.DB) *GnogentMemoryService {
 	return &GnogentMemoryService{db: db}
 }
 
 func (s *GnogentMemoryService) Close() error {
-	db, err := s.db.DB()
-	if err != nil {
-		return err
+	if s.engine != nil {
+		return s.engine.Close()
 	}
-	return db.Close()
+	if s.db != nil {
+		return s.db.Close()
+	}
+	return nil
 }
 
 func (s *GnogentMemoryService) AutoMigrate() error {
-	return s.db.AutoMigrate(&gnogentMemoryEntry{})
+	_, err := s.db.Exec(gnogentMemoryDDL)
+	return err
 }
 
+type gnogentMemoryEntry struct {
+	EventID   string
+	AppName   string
+	UserID    string
+	SessionID string
+	Author    string
+	Timestamp time.Time
+	Content   *genai.Content
+	Words     map[string]struct{}
+}
 
+func buildGnogentMemoryEntry(appName, userID, sid string, event *session.Event) (gnogentMemoryEntry, bool) {
+	if event == nil || event.LLMResponse.Content == nil {
+		return gnogentMemoryEntry{}, false
+	}
+
+	words := make(map[string]struct{})
+	var visibleParts []*genai.Part
+	for _, part := range event.LLMResponse.Content.Parts {
+		if part == nil || part.Thought {
+			continue
+		}
+		visibleParts = append(visibleParts, part)
+		if part.Text == "" {
+			continue
+		}
+		maps.Copy(words, gnogentExtractWords(part.Text))
+	}
+
+	if len(words) == 0 {
+		return gnogentMemoryEntry{}, false
+	}
+
+	contentCopy := *event.LLMResponse.Content
+	contentCopy.Parts = visibleParts
+
+	return gnogentMemoryEntry{
+		EventID:   event.ID,
+		AppName:   appName,
+		UserID:    userID,
+		SessionID: sid,
+		Author:    event.Author,
+		Timestamp: event.Timestamp,
+		Content:   &contentCopy,
+		Words:     words,
+	}, true
+}
+
+func marshalGnogentEntry(e gnogentMemoryEntry) (string, string, error) {
+	var contentStr string
+	if e.Content != nil {
+		b, err := json.Marshal(e.Content)
+		if err != nil {
+			return "", "", err
+		}
+		contentStr = string(b)
+	}
+	keys := make([]string, 0, len(e.Words))
+	for k := range e.Words {
+		keys = append(keys, k)
+	}
+	wb, err := json.Marshal(keys)
+	if err != nil {
+		return "", "", err
+	}
+	return contentStr, string(wb), nil
+}
 
 func (s *GnogentMemoryService) AddSessionToMemory(ctx context.Context, curSession session.Session) error {
+	if curSession == nil {
+		return fmt.Errorf("memory: session must not be nil")
+	}
 	appName := curSession.AppName()
 	userID := curSession.UserID()
 	sid := curSession.ID()
 
 	var entries []gnogentMemoryEntry
-
-	for event := range curSession.Events().All() {
-		if event.LLMResponse.Content == nil {
-			continue
-		}
-
-		words := make(map[string]struct{})
-		for _, part := range event.LLMResponse.Content.Parts {
-			if part.Text == "" {
-				continue
+	if events := curSession.Events(); events != nil {
+		for event := range events.All() {
+			if entry, ok := buildGnogentMemoryEntry(appName, userID, sid, event); ok {
+				entries = append(entries, entry)
 			}
-			maps.Copy(words, gnogentExtractWords(part.Text))
 		}
-
-		if len(words) == 0 {
-			continue
-		}
-
-		entries = append(entries, gnogentMemoryEntry{
-			AppName:   appName,
-			UserID:    userID,
-			SessionID: sid,
-			Author:    event.Author,
-			Timestamp: event.Timestamp,
-			Content:   gnogentContentJSON{Content: event.LLMResponse.Content},
-			Words:     gnogentWordsJSON(words),
-		})
 	}
 
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("app_name = ? AND user_id = ? AND session_id = ?", appName, userID, sid).
-			Delete(&gnogentMemoryEntry{}).Error; err != nil {
-			return fmt.Errorf("failed to clear old memory entries: %w", err)
-		}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 
-		if len(entries) > 0 {
-			if err := tx.Create(&entries).Error; err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM gnogent_memory_entries WHERE app_name = ? AND user_id = ? AND session_id = ?`, appName, userID, sid); err != nil {
+		return fmt.Errorf("failed to clear old memory entries: %w", err)
+	}
+
+	if len(entries) > 0 {
+		stmt, err := tx.PrepareContext(ctx, `
+			INSERT INTO gnogent_memory_entries (event_id, app_name, user_id, session_id, author, timestamp, content, words)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		`)
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
+
+		for _, e := range entries {
+			cStr, wStr, err := marshalGnogentEntry(e)
+			if err != nil {
+				return err
+			}
+			if _, err := stmt.ExecContext(ctx, e.EventID, e.AppName, e.UserID, e.SessionID, e.Author, e.Timestamp.UTC(), cStr, wStr); err != nil {
 				return fmt.Errorf("failed to insert memory entries: %w", err)
 			}
 		}
+	}
 
+	return tx.Commit()
+}
+
+func (s *GnogentMemoryService) AddEventsToMemory(ctx context.Context, req *memory.AddEventsRequest) error {
+	if req == nil {
+		return fmt.Errorf("memory: AddEventsRequest must not be nil")
+	}
+	var entries []gnogentMemoryEntry
+	for _, event := range req.Events {
+		if entry, ok := buildGnogentMemoryEntry(req.AppName, req.UserID, req.SessionID, event); ok {
+			entries = append(entries, entry)
+		}
+	}
+	if len(entries) == 0 {
 		return nil
-	})
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	stmt, err := tx.PrepareContext(ctx, `
+		INSERT INTO gnogent_memory_entries (event_id, app_name, user_id, session_id, author, timestamp, content, words)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+
+	for _, e := range entries {
+		cStr, wStr, err := marshalGnogentEntry(e)
+		if err != nil {
+			return err
+		}
+		if _, err := stmt.ExecContext(ctx, e.EventID, e.AppName, e.UserID, e.SessionID, e.Author, e.Timestamp.UTC(), cStr, wStr); err != nil {
+			return fmt.Errorf("failed to insert incremental memory entries: %w", err)
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *GnogentMemoryService) SearchMemory(ctx context.Context, req *memory.SearchRequest) (*memory.SearchResponse, error) {
-	var entries []gnogentMemoryEntry
-
-	if err := s.db.WithContext(ctx).
-		Where("app_name = ? AND user_id = ?", req.AppName, req.UserID).
-		Find(&entries).Error; err != nil {
-		return nil, fmt.Errorf("failed to search memory: %w", err)
+	if req == nil {
+		return nil, fmt.Errorf("memory: SearchRequest must not be nil")
 	}
 
-	if len(entries) == 0 {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT event_id, author, timestamp, content, words
+		FROM gnogent_memory_entries
+		WHERE app_name = ? AND user_id = ?
+		ORDER BY id ASC
+	`, req.AppName, req.UserID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to search memory: %w", err)
+	}
+	defer rows.Close()
+
+	queryWords := gnogentExtractWords(req.Query)
+	if len(queryWords) == 0 {
 		return &memory.SearchResponse{}, nil
 	}
 
-	queryWords := gnogentExtractWords(req.Query)
-
 	res := &memory.SearchResponse{}
-	for _, e := range entries {
-		if gnogentCheckMapsIntersect(map[string]struct{}(e.Words), queryWords) {
+	for rows.Next() {
+		var eventID, author, contentStr, wordsStr string
+		var ts time.Time
+		if err := rows.Scan(&eventID, &author, &ts, &contentStr, &wordsStr); err != nil {
+			return nil, err
+		}
+
+		var keys []string
+		_ = json.Unmarshal([]byte(wordsStr), &keys)
+		wordMap := make(map[string]struct{}, len(keys))
+		for _, k := range keys {
+			wordMap[k] = struct{}{}
+		}
+
+		if gnogentCheckMapsIntersect(wordMap, queryWords) {
+			var content *genai.Content
+			if contentStr != "" {
+				_ = json.Unmarshal([]byte(contentStr), &content)
+			}
 			res.Memories = append(res.Memories, memory.Entry{
-				Content:   e.Content.Content,
-				Author:    e.Author,
-				Timestamp: e.Timestamp,
+				ID:        eventID,
+				Content:   content,
+				Author:    author,
+				Timestamp: ts,
 			})
 		}
 	}
 
-	return res, nil
+	return res, rows.Err()
 }
 
 func gnogentCheckMapsIntersect(m1, m2 map[string]struct{}) bool {
@@ -152,128 +306,13 @@ func gnogentCheckMapsIntersect(m1, m2 map[string]struct{}) bool {
 
 func gnogentExtractWords(text string) map[string]struct{} {
 	res := make(map[string]struct{})
-	for s := range strings.SplitSeq(text, " ") {
+	for s := range strings.FieldsFuncSeq(text, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsNumber(r) && r != '_'
+	}) {
 		if s == "" {
 			continue
 		}
 		res[strings.ToLower(s)] = struct{}{}
 	}
 	return res
-}
-
-type gnogentContentJSON struct {
-	Content *genai.Content
-}
-
-func (c gnogentContentJSON) Value() (driver.Value, error) {
-	if c.Content == nil {
-		return nil, nil
-	}
-	b, err := json.Marshal(c.Content)
-	if err != nil {
-		return nil, err
-	}
-	return string(b), nil
-}
-
-func (c *gnogentContentJSON) Scan(value any) error {
-	if value == nil {
-		c.Content = nil
-		return nil
-	}
-	var bytes []byte
-	switch v := value.(type) {
-	case []byte:
-		bytes = v
-	case string:
-		bytes = []byte(v)
-	default:
-		return fmt.Errorf("gnogentContentJSON.Scan: unsupported type %T", value)
-	}
-	return json.Unmarshal(bytes, &c.Content)
-}
-
-func (gnogentContentJSON) GormDataType() string { return "jsonb" }
-
-func (gnogentContentJSON) GormDBDataType(db *gorm.DB, _ *schema.Field) string {
-	switch db.Dialector.Name() {
-	case "postgres":
-		return "JSONB"
-	default:
-		return "TEXT"
-	}
-}
-
-func (c gnogentContentJSON) GormValue(_ context.Context, db *gorm.DB) clause.Expr {
-	if c.Content == nil {
-		return gorm.Expr("NULL")
-	}
-	data, _ := json.Marshal(c.Content)
-	return gorm.Expr("?", string(data))
-}
-
-type gnogentWordsJSON map[string]struct{}
-
-func (w gnogentWordsJSON) Value() (driver.Value, error) {
-	if w == nil {
-		return "[]", nil
-	}
-	keys := make([]string, 0, len(w))
-	for k := range w {
-		keys = append(keys, k)
-	}
-	b, err := json.Marshal(keys)
-	if err != nil {
-		return nil, err
-	}
-	return string(b), nil
-}
-
-func (w *gnogentWordsJSON) Scan(value any) error {
-	if value == nil {
-		*w = make(gnogentWordsJSON)
-		return nil
-	}
-	var bytes []byte
-	switch v := value.(type) {
-	case []byte:
-		bytes = v
-	case string:
-		bytes = []byte(v)
-	default:
-		return fmt.Errorf("gnogentWordsJSON.Scan: unsupported type %T", value)
-	}
-	var keys []string
-	if err := json.Unmarshal(bytes, &keys); err != nil {
-		return err
-	}
-	m := make(gnogentWordsJSON, len(keys))
-	for _, k := range keys {
-		m[k] = struct{}{}
-	}
-	*w = m
-	return nil
-}
-
-func (gnogentWordsJSON) GormDataType() string { return "jsonb" }
-
-func (gnogentWordsJSON) GormDBDataType(db *gorm.DB, _ *schema.Field) string {
-	switch db.Dialector.Name() {
-	case "postgres":
-		return "JSONB"
-	default:
-		return "TEXT"
-	}
-}
-
-func (w gnogentWordsJSON) GormValue(_ context.Context, db *gorm.DB) clause.Expr {
-	if w == nil {
-		return gorm.Expr("'[]'")
-	}
-	keys := make([]string, 0, len(w))
-	for k := range w {
-		keys = append(keys, k)
-	}
-	data, _ := json.Marshal(keys)
-	return gorm.Expr("?", string(data))
 }

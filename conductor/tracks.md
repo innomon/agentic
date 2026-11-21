@@ -35,5 +35,5 @@
 
 ---
 
-- [ ] **Track: Replace GORM and PostgreSQL with pure-Go sqlite-p2p across all storage providers and tools**
+- [x] **Track: Replace GORM and PostgreSQL with pure-Go sqlite-p2p across all storage providers and tools**
 *Link: [./tracks/sqlite_p2p_migration_20261121/](./tracks/sqlite_p2p_migration_20261121/)*

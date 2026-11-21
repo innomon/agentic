@@ -2,27 +2,31 @@ package gnogent
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"iter"
 	"os"
 
-	"github.com/innomon/agentic/pkg/gnovm"
 	"github.com/innomon/agentic/pkg/gnogent/storage"
+	"github.com/innomon/agentic/pkg/gnovm"
 	"github.com/innomon/agentic/pkg/registry"
 	"google.golang.org/adk/v2/agent"
 	"google.golang.org/adk/v2/model"
 	"google.golang.org/adk/v2/session"
 	"google.golang.org/adk/v2/tool"
 	"google.golang.org/genai"
-	"gorm.io/driver/postgres"
-	"gorm.io/gorm"
 )
 
 type GnoAgentConfig struct {
 	registry.AgentBase `yaml:",inline"`
 	Database           struct {
-		DSN         string `yaml:"dsn"`
-		AutoMigrate bool   `yaml:"auto_migrate"`
+		DSN         string   `yaml:"dsn"`
+		DBPath      string   `yaml:"db_path"`
+		EnableWAL   bool     `yaml:"enable_wal"`
+		SwarmTopic  string   `yaml:"swarm_topic"`
+		SwarmPort   int      `yaml:"swarm_port"`
+		Bootstrap   []string `yaml:"bootstrap"`
+		AutoMigrate bool     `yaml:"auto_migrate"`
 	} `yaml:"database"`
 	GnoVM struct {
 		SourceFile string `yaml:"source_file"`
@@ -32,8 +36,8 @@ type GnoAgentConfig struct {
 }
 
 func (c *GnoAgentConfig) Validate() error {
-	if c.Database.DSN == "" {
-		return fmt.Errorf("database.dsn is required for gnoagent")
+	if c.Database.DBPath == "" && c.Database.DSN == "" {
+		return fmt.Errorf("database.db_path or database.dsn is required for gnoagent")
 	}
 	if c.GnoVM.SourceFile == "" {
 		return fmt.Errorf("gnovm.source_file is required for gnoagent")
@@ -42,14 +46,21 @@ func (c *GnoAgentConfig) Validate() error {
 }
 
 func gnoAgentCreator(ctx context.Context, name string, cfg *GnoAgentConfig, _ registry.ModelRegistry, tools registry.ToolRegistry, sub []agent.Agent) (agent.Agent, error) {
-	db, err := gorm.Open(postgres.Open(cfg.Database.DSN), &gorm.Config{})
+	engine, err := storage.OpenP2PEngine(storage.Options{
+		DBPath:     cfg.Database.DBPath,
+		DSN:        cfg.Database.DSN,
+		EnableWAL:  cfg.Database.EnableWAL,
+		SwarmTopic: cfg.Database.SwarmTopic,
+		SwarmPort:  cfg.Database.SwarmPort,
+		Bootstrap:  cfg.Database.Bootstrap,
+	})
 	if err != nil {
-		return nil, fmt.Errorf("gnoagent %q: postgres connection failed: %w", name, err)
+		return nil, fmt.Errorf("gnoagent %q: sqlite-p2p connection failed: %w", name, err)
 	}
-	if cfg.Database.AutoMigrate {
-		if err := db.AutoMigrate(&storage.AgentSession{}); err != nil {
-			return nil, fmt.Errorf("gnoagent %q: migration failed: %w", name, err)
-		}
+	db := engine.DB()
+	if err := storage.EnsureAgentSessionsTable(db); err != nil {
+		_ = engine.Close()
+		return nil, fmt.Errorf("gnoagent %q: migration failed: %w", name, err)
 	}
 
 	pkgPath := cfg.GnoVM.PkgPath
@@ -95,7 +106,7 @@ func extractUserText(content *genai.Content) string {
 	return ""
 }
 
-func newGnoRun(db *gorm.DB, vm *gnovm.AgentWrapper, sub []agent.Agent, tools []tool.Tool) func(agent.InvocationContext) iter.Seq2[*session.Event, error] {
+func newGnoRun(db *sql.DB, vm *gnovm.AgentWrapper, sub []agent.Agent, tools []tool.Tool) func(agent.InvocationContext) iter.Seq2[*session.Event, error] {
 	return func(invCtx agent.InvocationContext) iter.Seq2[*session.Event, error] {
 		return func(yield func(*session.Event, error) bool) {
 			userInput := extractUserText(invCtx.UserContent())
@@ -112,9 +123,9 @@ func newGnoRun(db *gorm.DB, vm *gnovm.AgentWrapper, sub []agent.Agent, tools []t
 			}
 
 			// 1. Thaw: Restore GnoVM state from DB
-			var sess storage.AgentSession
-			if err := db.Where("user_id = ?", userID).First(&sess).Error; err == nil {
-				if err := vm.RestoreState(sess.VMState); err != nil {
+			var vmState []byte
+			if err := db.QueryRow(`SELECT vm_state FROM agent_sessions WHERE user_id = ? ORDER BY id DESC LIMIT 1`, userID).Scan(&vmState); err == nil && len(vmState) > 0 {
+				if err := vm.RestoreState(vmState); err != nil {
 					yield(nil, fmt.Errorf("gnoagent: thaw failure: %w", err))
 					return
 				}
@@ -145,15 +156,11 @@ func newGnoRun(db *gorm.DB, vm *gnovm.AgentWrapper, sub []agent.Agent, tools []t
 				return
 			}
 
-			var existing storage.AgentSession
-			if err := db.Where("user_id = ?", userID).First(&existing).Error; err == nil {
-				existing.VMState = blob
-				db.Save(&existing)
+			var existingID uint
+			if err := db.QueryRow(`SELECT id FROM agent_sessions WHERE user_id = ? LIMIT 1`, userID).Scan(&existingID); err == nil && existingID > 0 {
+				_, _ = db.Exec(`UPDATE agent_sessions SET vm_state = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, blob, existingID)
 			} else {
-				db.Create(&storage.AgentSession{
-					UserID:  userID,
-					VMState: blob,
-				})
+				_, _ = db.Exec(`INSERT INTO agent_sessions (user_id, vm_state) VALUES (?, ?)`, userID, blob)
 			}
 
 			event := session.NewEvent(invCtx, invCtx.InvocationID())

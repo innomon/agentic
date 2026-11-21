@@ -12,13 +12,17 @@ import (
 	"google.golang.org/adk/v2/agent"
 	"google.golang.org/adk/v2/tool"
 	"google.golang.org/adk/v2/tool/functiontool"
-	"gorm.io/gorm"
 )
 
 type DBConfig struct {
-	Driver      string `yaml:"driver"`
-	DSN         string `yaml:"dsn"`
-	AutoMigrate bool   `yaml:"auto_migrate"`
+	Driver      string   `yaml:"driver"`
+	DSN         string   `yaml:"dsn"`
+	DBPath      string   `yaml:"db_path"`
+	EnableWAL   bool     `yaml:"enable_wal"`
+	SwarmTopic  string   `yaml:"swarm_topic"`
+	SwarmPort   int      `yaml:"swarm_port"`
+	Bootstrap   []string `yaml:"bootstrap"`
+	AutoMigrate bool     `yaml:"auto_migrate"`
 }
 
 type UserDBToolConfig struct {
@@ -37,11 +41,8 @@ func (c *UserDBToolConfig) Validate() error {
 	default:
 		return fmt.Errorf("unknown userdb op %q", c.Op)
 	}
-	if c.DB.Driver == "" {
-		return fmt.Errorf("db.driver is required for userdb tool")
-	}
-	if c.DB.DSN == "" {
-		return fmt.Errorf("db.dsn is required for userdb tool")
+	if c.DB.DBPath == "" && c.DB.DSN == "" {
+		return fmt.Errorf("db.db_path or db.dsn is required for userdb tool")
 	}
 	return nil
 }
@@ -55,15 +56,27 @@ func getOrOpenUserDB(cfg DBConfig) (*userdb.UserDB, error) {
 	instancesMu.Lock()
 	defer instancesMu.Unlock()
 
-	if db, ok := instances[cfg.DSN]; ok {
+	key := cfg.DBPath
+	if key == "" {
+		key = cfg.DSN
+	}
+
+	if db, ok := instances[key]; ok {
 		return db, nil
 	}
 
-	db, err := userdb.Open(cfg.Driver, cfg.DSN, cfg.AutoMigrate)
+	db, err := userdb.OpenWithOptions(userdb.Options{
+		DBPath:     cfg.DBPath,
+		DSN:        cfg.DSN,
+		EnableWAL:  cfg.EnableWAL,
+		SwarmTopic: cfg.SwarmTopic,
+		SwarmPort:  cfg.SwarmPort,
+		Bootstrap:  cfg.Bootstrap,
+	})
 	if err != nil {
 		return nil, err
 	}
-	instances[cfg.DSN] = db
+	instances[key] = db
 	return db, nil
 }
 
@@ -109,7 +122,7 @@ func userdbToolCreator(_ context.Context, name string, cfg *UserDBToolConfig, _ 
 
 			rec, err := db.GetUser(ctx, userID)
 			if err != nil {
-				if errors.Is(err, gorm.ErrRecordNotFound) {
+				if errors.Is(err, userdb.ErrUserNotFound) {
 					return map[string]any{"found": false, "user_id": userID}, nil
 				}
 				return nil, err

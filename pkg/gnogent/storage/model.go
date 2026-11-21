@@ -1,18 +1,36 @@
 package storage
 
 import (
+	"database/sql"
 	"time"
 
 	"github.com/innomon/agentic/pkg/gnovm"
-
-	"gorm.io/gorm"
 )
 
+const AgentSessionsDDL = `
+CREATE TABLE IF NOT EXISTS agent_sessions (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	user_id TEXT NOT NULL,
+	session_id TEXT DEFAULT '',
+	vm_state BLOB,
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_agent_sessions_user ON agent_sessions(user_id);
+`
+
+func EnsureAgentSessionsTable(db *sql.DB) error {
+	_, err := db.Exec(AgentSessionsDDL)
+	return err
+}
+
 type AgentSession struct {
-	gorm.Model
-	UserID    string `gorm:"index"`
-	SessionID string `gorm:"uniqueIndex"`
-	VMState   []byte `gorm:"type:bytea"`
+	ID        uint
+	CreatedAt time.Time
+	UpdatedAt time.Time
+	UserID    string
+	SessionID string
+	VMState   []byte
 }
 
 type SnapshotMetadata struct {
@@ -20,18 +38,31 @@ type SnapshotMetadata struct {
 	CreatedAt time.Time
 }
 
-type GormSessionService struct {
-	DB        *gorm.DB
+type SQLSessionService struct {
+	DB        *sql.DB
 	VMWrapper *gnovm.AgentWrapper
 }
 
-func (s *GormSessionService) GetSnapshotHistory(userID string) ([]SnapshotMetadata, error) {
+func (s *SQLSessionService) GetSnapshotHistory(userID string) ([]SnapshotMetadata, error) {
+	rows, err := s.DB.Query(`
+		SELECT id, created_at
+		FROM agent_sessions
+		WHERE user_id = ?
+		ORDER BY created_at DESC
+		LIMIT 10
+	`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
 	var results []SnapshotMetadata
-	err := s.DB.Model(&AgentSession{}).
-		Select("id, created_at").
-		Where("user_id = ?", userID).
-		Order("created_at desc").
-		Limit(10).
-		Scan(&results).Error
-	return results, err
+	for rows.Next() {
+		var m SnapshotMetadata
+		if err := rows.Scan(&m.ID, &m.CreatedAt); err != nil {
+			return nil, err
+		}
+		results = append(results, m)
+	}
+	return results, rows.Err()
 }

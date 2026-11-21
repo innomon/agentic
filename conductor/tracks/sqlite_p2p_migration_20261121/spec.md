@@ -28,10 +28,10 @@ Remove GORM (`gorm.io/gorm`, `gorm.io/driver/sqlite`, `gorm.io/driver/postgres`)
 - Workspace-relative paths for all file and documentation references.
 
 ## 4. Acceptance Criteria
-- [ ] Zero imports of `gorm.io/*` anywhere in the codebase.
-- [ ] `go.mod` no longer requires `gorm.io/gorm`, `gorm.io/driver/postgres`, `gorm.io/driver/sqlite`, or `github.com/mattn/go-sqlite3`.
-- [ ] `go build ./...` and `go test ./...` pass across all packages.
-- [ ] Session, Memory, UserDB, AlwaysOnMem, and Gnogent services function with `sqlite-p2p` and support optional P2P replication config parameters.
+- [x] Zero imports of `gorm.io/*` anywhere in the codebase.
+- [x] `go.mod` no longer requires `gorm.io/gorm`, `gorm.io/driver/postgres`, `gorm.io/driver/sqlite`, or `github.com/mattn/go-sqlite3`.
+- [x] `go build ./...` and `go test ./...` pass across all packages.
+- [x] Session, Memory, UserDB, AlwaysOnMem, and Gnogent services function with `sqlite-p2p` and support optional P2P replication config parameters.
 
 ## 5. Out of Scope
 - Modifying external MCP servers or non-database packages (`pkg/wasm`, `pkg/ml`, `pkg/ahp`).

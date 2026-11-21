@@ -250,7 +250,7 @@ func processInboxFiles(ctx context.Context, reg *registry.Registry, folder strin
 		fullPath := filepath.Join(folder, entry.Name())
 
 		var count int64
-		db.Model(&alwaysonmem.ProcessedFile{}).Where("path = ?", fullPath).Count(&count)
+		_ = db.QueryRow(`SELECT COUNT(1) FROM processed_files WHERE path = ?`, fullPath).Scan(&count)
 		if count > 0 {
 			continue
 		}
@@ -277,10 +277,7 @@ func processInboxFiles(ctx context.Context, reg *registry.Registry, folder strin
 		}
 
 		now := time.Now().UTC().Format(time.RFC3339)
-		db.Create(&alwaysonmem.ProcessedFile{
-			Path:        fullPath,
-			ProcessedAt: now,
-		})
+		_, _ = db.Exec(`INSERT OR REPLACE INTO processed_files (path, processed_at) VALUES (?, ?)`, fullPath, now)
 	}
 }
 
@@ -300,7 +297,7 @@ func startConsolidationLoop(ctx context.Context, reg *registry.Registry, interva
 			}
 
 			var count int64
-			db.Model(&alwaysonmem.Memory{}).Where("consolidated = ?", 0).Count(&count)
+			_ = db.QueryRow(`SELECT COUNT(1) FROM memories WHERE consolidated = 0`).Scan(&count)
 			if count >= 2 {
 				log.Printf("🔄 Triggering memory consolidation (%d unconsolidated memories)...", count)
 				regWithInput := reg.WithInput("Consolidate unconsolidated memories and store insights.")

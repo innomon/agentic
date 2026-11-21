@@ -33,6 +33,8 @@ Welcome to the Agentic documentation. This page provides a logical overview and 
 
 ## 🛠️ Infrastructure & Maintenance
 - **[Provider Registry Refactor](PROVIDER_REFACTOR_PLAN.md)**: Dynamic registration system for Session and Memory service providers.
+- **[HippoRAG Associative Memory Design](hipp-rag-design.md)**: Architecture for Hippocampal Indexing Theory memory and decentralized `sqlite-p2p` replication.
 - **[Prolog Memory Provider](PROLOG_MEM_SPECS.md)**: Specification for logic-based fact storage and reasoning using Prolog.
-- **[ADK v1.0.0 Upgrade Guide](adk-v1-upgrade.md)**: Migration steps and breaking changes when moving to the latest ADK version.
+- **[ADK v2.8.0 Upgrade Guide](adk-v2.8-upgrade.md)**: Migration details, breaking changes, and new capabilities in ADK-Go v2.8.0.
+- **[ADK v1.0.0 Upgrade Guide](adk-v1-upgrade.md)**: Historical migration steps when moving to ADK v1.0.0.
 - **[ADK-Go Patches](adk-patches-25jan26.md)**: Documentation of upstream-bound patches for the ADK library regarding SSE and REST API fields.

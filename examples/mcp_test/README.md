@@ -6,7 +6,7 @@ This is a minimal example to verify that `agentic` can connect to an MCP server 
 
 1.  **Start the Hello MCP Server** in SSE transport:
     ```bash
-    cd /home/innomon/orez/mcp/mcp-collection/hello-mcp
+    cd $SYNC_ROOT/orez/mcp/mcp-collection/hello-mcp
     export HELLO_MCP_TRANSPORT=sse
     export HELLO_MCP_SSE_HOST=127.0.0.1
     ./hello-mcp
@@ -21,7 +21,7 @@ This is a minimal example to verify that `agentic` can connect to an MCP server 
 
 1.  **Run the Agentic Console**:
     ```bash
-    cd /home/innomon/orez/adk/agentic
+    cd $SYNC_ROOT/orez/adk/agentic
     go run main.go -console examples/mcp_test/config.yaml console
     ```
 

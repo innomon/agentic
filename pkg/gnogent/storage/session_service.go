@@ -2,7 +2,8 @@ package storage
 
 import (
 	"context"
-	"database/sql/driver"
+	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"iter"
@@ -14,61 +15,121 @@ import (
 
 	"github.com/google/uuid"
 	"google.golang.org/adk/v2/session"
-
-	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
-	"gorm.io/gorm/schema"
+	"sqlite-p2p/pkg/p2p"
 )
 
-type gnogentSessionRow struct {
-	ID        uint      `gorm:"primaryKey;autoIncrement"`
-	AppName   string    `gorm:"uniqueIndex:idx_gnogent_sess;not null"`
-	UserID    string    `gorm:"uniqueIndex:idx_gnogent_sess;not null"`
-	SessionID string    `gorm:"uniqueIndex:idx_gnogent_sess;not null"`
-	StateJSON stateJSON `gorm:"type:jsonb"`
-	UpdatedAt time.Time
+// Options configures a sqlite-p2p backed storage service.
+type Options struct {
+	DBPath     string
+	DSN        string
+	EnableWAL  bool
+	SwarmTopic string
+	SwarmPort  int
+	Bootstrap  []string
 }
 
-func (gnogentSessionRow) TableName() string {
-	return "gnogent_sessions"
+func resolveDBPath(dbPath, dsn string) string {
+	p := strings.TrimSpace(dbPath)
+	if p == "" {
+		p = strings.TrimSpace(dsn)
+	}
+	if p == "" || strings.HasPrefix(p, "postgres://") || strings.HasPrefix(p, "postgresql://") {
+		return ":memory:"
+	}
+	return p
 }
 
-type gnogentEventRow struct {
-	ID        uint      `gorm:"primaryKey;autoIncrement"`
-	AppName   string    `gorm:"index:idx_gnogent_evt_sess;not null"`
-	UserID    string    `gorm:"index:idx_gnogent_evt_sess;not null"`
-	SessionID string    `gorm:"index:idx_gnogent_evt_sess;not null"`
-	Ordering  int       `gorm:"not null"`
-	EventJSON eventJSON `gorm:"type:jsonb"`
-	Timestamp time.Time
+func parseSwarmTopic(raw string) [32]byte {
+	var topic [32]byte
+	clean := strings.TrimSpace(raw)
+	if clean == "" {
+		return topic
+	}
+	if len(clean) == 64 {
+		if decoded, err := hex.DecodeString(clean); err == nil && len(decoded) == 32 {
+			copy(topic[:], decoded)
+			return topic
+		}
+	}
+	copy(topic[:], []byte(clean))
+	return topic
 }
 
-func (gnogentEventRow) TableName() string {
-	return "gnogent_events"
+// OpenP2PEngine opens a sqlite-p2p Engine from Options.
+func OpenP2PEngine(opts Options) (*p2p.Engine, error) {
+	return p2p.OpenEngine(p2p.EngineOptions{
+		DBPath:     resolveDBPath(opts.DBPath, opts.DSN),
+		EnableWAL:  opts.EnableWAL,
+		SwarmTopic: parseSwarmTopic(opts.SwarmTopic),
+		SwarmPort:  opts.SwarmPort,
+		Bootstrap:  opts.Bootstrap,
+	})
 }
 
-// GnogentSessionService implements session.Service backed by GORM.
+const gnogentSessionsDDL = `
+CREATE TABLE IF NOT EXISTS gnogent_sessions (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	app_name TEXT NOT NULL,
+	user_id TEXT NOT NULL,
+	session_id TEXT NOT NULL,
+	state_json TEXT NOT NULL DEFAULT '{}',
+	updated_at DATETIME NOT NULL,
+	UNIQUE(app_name, user_id, session_id)
+);
+CREATE TABLE IF NOT EXISTS gnogent_events (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	app_name TEXT NOT NULL,
+	user_id TEXT NOT NULL,
+	session_id TEXT NOT NULL,
+	ordering INTEGER NOT NULL,
+	event_json TEXT NOT NULL,
+	timestamp DATETIME NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_gnogent_evt_sess ON gnogent_events(app_name, user_id, session_id);
+`
+
+// GnogentSessionService implements session.Service backed by sqlite-p2p (*sql.DB).
 type GnogentSessionService struct {
-	db *gorm.DB
+	engine *p2p.Engine
+	db     *sql.DB
 }
 
-func NewGnogentSessionService(db *gorm.DB) *GnogentSessionService {
+// OpenGnogentSessionService opens a sqlite-p2p backed GnogentSessionService.
+func OpenGnogentSessionService(opts Options) (*GnogentSessionService, error) {
+	engine, err := OpenP2PEngine(opts)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open sqlite-p2p session engine: %w", err)
+	}
+	svc := &GnogentSessionService{
+		engine: engine,
+		db:     engine.DB(),
+	}
+	if err := svc.AutoMigrate(); err != nil {
+		_ = engine.Close()
+		return nil, fmt.Errorf("failed to initialize session schema: %w", err)
+	}
+	return svc, nil
+}
+
+// NewGnogentSessionService creates a GnogentSessionService from an existing *sql.DB.
+func NewGnogentSessionService(db *sql.DB) *GnogentSessionService {
 	return &GnogentSessionService{db: db}
 }
 
 func (s *GnogentSessionService) AutoMigrate() error {
-	return s.db.AutoMigrate(&gnogentSessionRow{}, &gnogentEventRow{})
+	_, err := s.db.Exec(gnogentSessionsDDL)
+	return err
 }
 
 func (s *GnogentSessionService) Close() error {
-	db, err := s.db.DB()
-	if err != nil {
-		return err
+	if s.engine != nil {
+		return s.engine.Close()
 	}
-	return db.Close()
+	if s.db != nil {
+		return s.db.Close()
+	}
+	return nil
 }
-
-
 
 func (s *GnogentSessionService) Create(ctx context.Context, req *session.CreateRequest) (*session.CreateResponse, error) {
 	if req.AppName == "" || req.UserID == "" {
@@ -85,18 +146,18 @@ func (s *GnogentSessionService) Create(ctx context.Context, req *session.CreateR
 		state = make(map[string]any)
 	}
 
-	now := time.Now()
+	now := time.Now().UTC()
 	persistState := filterTempKeys(state)
-
-	row := gnogentSessionRow{
-		AppName:   req.AppName,
-		UserID:    req.UserID,
-		SessionID: sessionID,
-		StateJSON: stateJSON(persistState),
-		UpdatedAt: now,
+	stateBytes, err := json.Marshal(persistState)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal session state: %w", err)
 	}
 
-	if err := s.db.WithContext(ctx).Create(&row).Error; err != nil {
+	_, err = s.db.ExecContext(ctx, `
+		INSERT INTO gnogent_sessions (app_name, user_id, session_id, state_json, updated_at)
+		VALUES (?, ?, ?, ?, ?)
+	`, req.AppName, req.UserID, sessionID, string(stateBytes), now)
+	if err != nil {
 		return nil, fmt.Errorf("failed to create session: %w", err)
 	}
 
@@ -116,12 +177,21 @@ func (s *GnogentSessionService) Get(ctx context.Context, req *session.GetRequest
 		return nil, fmt.Errorf("app_name, user_id, session_id are required, got app_name: %q, user_id: %q, session_id: %q", req.AppName, req.UserID, req.SessionID)
 	}
 
-	var row gnogentSessionRow
-	err := s.db.WithContext(ctx).
-		Where("app_name = ? AND user_id = ? AND session_id = ?", req.AppName, req.UserID, req.SessionID).
-		First(&row).Error
-	if err != nil {
+	row := s.db.QueryRowContext(ctx, `
+		SELECT state_json, updated_at
+		FROM gnogent_sessions
+		WHERE app_name = ? AND user_id = ? AND session_id = ?
+	`, req.AppName, req.UserID, req.SessionID)
+
+	var stateStr string
+	var updatedAt time.Time
+	if err := row.Scan(&stateStr, &updatedAt); err != nil {
 		return nil, fmt.Errorf("session %q not found: %w", req.SessionID, err)
+	}
+
+	state := make(map[string]any)
+	if stateStr != "" {
+		_ = json.Unmarshal([]byte(stateStr), &state)
 	}
 
 	events, err := s.loadEvents(ctx, req.AppName, req.UserID, req.SessionID)
@@ -140,15 +210,12 @@ func (s *GnogentSessionService) Get(ctx context.Context, req *session.GetRequest
 	}
 
 	sess := &gnogentSession{
-		id:        row.SessionID,
-		appName:   row.AppName,
-		userID:    row.UserID,
-		state:     map[string]any(row.StateJSON),
+		id:        req.SessionID,
+		appName:   req.AppName,
+		userID:    req.UserID,
+		state:     state,
 		events:    events,
-		updatedAt: row.UpdatedAt,
-	}
-	if sess.state == nil {
-		sess.state = make(map[string]any)
+		updatedAt: updatedAt,
 	}
 
 	return &session.GetResponse{Session: sess}, nil
@@ -159,31 +226,47 @@ func (s *GnogentSessionService) List(ctx context.Context, req *session.ListReque
 		return nil, fmt.Errorf("app_name is required, got app_name: %q", req.AppName)
 	}
 
-	var rows []gnogentSessionRow
-	q := s.db.WithContext(ctx).Where("app_name = ?", req.AppName)
+	var rows *sql.Rows
+	var err error
 	if req.UserID != "" {
-		q = q.Where("user_id = ?", req.UserID)
+		rows, err = s.db.QueryContext(ctx, `
+			SELECT session_id, app_name, user_id, state_json, updated_at
+			FROM gnogent_sessions
+			WHERE app_name = ? AND user_id = ?
+		`, req.AppName, req.UserID)
+	} else {
+		rows, err = s.db.QueryContext(ctx, `
+			SELECT session_id, app_name, user_id, state_json, updated_at
+			FROM gnogent_sessions
+			WHERE app_name = ?
+		`, req.AppName)
 	}
-	if err := q.Find(&rows).Error; err != nil {
+	if err != nil {
 		return nil, fmt.Errorf("failed to list sessions: %w", err)
 	}
+	defer rows.Close()
 
-	sessions := make([]session.Session, 0, len(rows))
-	for _, r := range rows {
-		st := map[string]any(r.StateJSON)
-		if st == nil {
-			st = make(map[string]any)
+	var sessions []session.Session
+	for rows.Next() {
+		var sid, appName, userID, stateStr string
+		var updatedAt time.Time
+		if err := rows.Scan(&sid, &appName, &userID, &stateStr, &updatedAt); err != nil {
+			return nil, err
+		}
+		st := make(map[string]any)
+		if stateStr != "" {
+			_ = json.Unmarshal([]byte(stateStr), &st)
 		}
 		sessions = append(sessions, &gnogentSession{
-			id:        r.SessionID,
-			appName:   r.AppName,
-			userID:    r.UserID,
+			id:        sid,
+			appName:   appName,
+			userID:    userID,
 			state:     st,
-			updatedAt: r.UpdatedAt,
+			updatedAt: updatedAt,
 		})
 	}
 
-	return &session.ListResponse{Sessions: sessions}, nil
+	return &session.ListResponse{Sessions: sessions}, rows.Err()
 }
 
 func (s *GnogentSessionService) Delete(ctx context.Context, req *session.DeleteRequest) error {
@@ -191,17 +274,19 @@ func (s *GnogentSessionService) Delete(ctx context.Context, req *session.DeleteR
 		return fmt.Errorf("app_name, user_id, session_id are required, got app_name: %q, user_id: %q, session_id: %q", req.AppName, req.UserID, req.SessionID)
 	}
 
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("app_name = ? AND user_id = ? AND session_id = ?", req.AppName, req.UserID, req.SessionID).
-			Delete(&gnogentEventRow{}).Error; err != nil {
-			return fmt.Errorf("failed to delete events: %w", err)
-		}
-		if err := tx.Where("app_name = ? AND user_id = ? AND session_id = ?", req.AppName, req.UserID, req.SessionID).
-			Delete(&gnogentSessionRow{}).Error; err != nil {
-			return fmt.Errorf("failed to delete session: %w", err)
-		}
-		return nil
-	})
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM gnogent_events WHERE app_name = ? AND user_id = ? AND session_id = ?`, req.AppName, req.UserID, req.SessionID); err != nil {
+		return fmt.Errorf("failed to delete events: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM gnogent_sessions WHERE app_name = ? AND user_id = ? AND session_id = ?`, req.AppName, req.UserID, req.SessionID); err != nil {
+		return fmt.Errorf("failed to delete session: %w", err)
+	}
+	return tx.Commit()
 }
 
 func (s *GnogentSessionService) AppendEvent(ctx context.Context, curSession session.Session, event *session.Event) error {
@@ -234,56 +319,71 @@ func (s *GnogentSessionService) AppendEvent(ctx context.Context, curSession sess
 		}
 	}
 
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var maxOrder int
-		tx.Model(&gnogentEventRow{}).
-			Where("app_name = ? AND user_id = ? AND session_id = ?", sess.appName, sess.userID, sess.id).
-			Select("COALESCE(MAX(ordering), -1)").
-			Scan(&maxOrder)
+	eventBytes, err := json.Marshal(event)
+	if err != nil {
+		return fmt.Errorf("failed to marshal event: %w", err)
+	}
+	persistState := filterTempKeys(sess.state)
+	stateBytes, err := json.Marshal(persistState)
+	if err != nil {
+		return fmt.Errorf("failed to marshal state: %w", err)
+	}
 
-		evtRow := gnogentEventRow{
-			AppName:   sess.appName,
-			UserID:    sess.userID,
-			SessionID: sess.id,
-			Ordering:  maxOrder + 1,
-			EventJSON: eventJSON{Event: event},
-			Timestamp: event.Timestamp,
-		}
-		if err := tx.Create(&evtRow).Error; err != nil {
-			return fmt.Errorf("failed to insert event: %w", err)
-		}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 
-		persistState := filterTempKeys(sess.state)
-		if err := tx.Model(&gnogentSessionRow{}).
-			Where("app_name = ? AND user_id = ? AND session_id = ?", sess.appName, sess.userID, sess.id).
-			Updates(map[string]any{
-				"state_json": stateJSON(persistState),
-				"updated_at": event.Timestamp,
-			}).Error; err != nil {
-			return fmt.Errorf("failed to update session state: %w", err)
-		}
+	var maxOrder int
+	_ = tx.QueryRowContext(ctx, `
+		SELECT COALESCE(MAX(ordering), -1)
+		FROM gnogent_events
+		WHERE app_name = ? AND user_id = ? AND session_id = ?
+	`, sess.appName, sess.userID, sess.id).Scan(&maxOrder)
 
-		return nil
-	})
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO gnogent_events (app_name, user_id, session_id, ordering, event_json, timestamp)
+		VALUES (?, ?, ?, ?, ?, ?)
+	`, sess.appName, sess.userID, sess.id, maxOrder+1, string(eventBytes), event.Timestamp.UTC()); err != nil {
+		return fmt.Errorf("failed to insert event: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE gnogent_sessions
+		SET state_json = ?, updated_at = ?
+		WHERE app_name = ? AND user_id = ? AND session_id = ?
+	`, string(stateBytes), event.Timestamp.UTC(), sess.appName, sess.userID, sess.id); err != nil {
+		return fmt.Errorf("failed to update session state: %w", err)
+	}
+
+	return tx.Commit()
 }
 
 func (s *GnogentSessionService) loadEvents(ctx context.Context, appName, userID, sessionID string) ([]*session.Event, error) {
-	var rows []gnogentEventRow
-	err := s.db.WithContext(ctx).
-		Where("app_name = ? AND user_id = ? AND session_id = ?", appName, userID, sessionID).
-		Order("ordering ASC").
-		Find(&rows).Error
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT event_json
+		FROM gnogent_events
+		WHERE app_name = ? AND user_id = ? AND session_id = ?
+		ORDER BY ordering ASC
+	`, appName, userID, sessionID)
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 
-	events := make([]*session.Event, 0, len(rows))
-	for _, r := range rows {
-		if r.EventJSON.Event != nil {
-			events = append(events, r.EventJSON.Event)
+	var events []*session.Event
+	for rows.Next() {
+		var evtStr string
+		if err := rows.Scan(&evtStr); err != nil {
+			return nil, err
+		}
+		var evt session.Event
+		if err := json.Unmarshal([]byte(evtStr), &evt); err == nil {
+			events = append(events, &evt)
 		}
 	}
-	return events, nil
+	return events, rows.Err()
 }
 
 func filterTempKeys(m map[string]any) map[string]any {
@@ -308,8 +408,8 @@ type gnogentSession struct {
 }
 
 func (s *gnogentSession) ID() string      { return s.id }
-func (s *gnogentSession) AppName() string  { return s.appName }
-func (s *gnogentSession) UserID() string   { return s.userID }
+func (s *gnogentSession) AppName() string { return s.appName }
+func (s *gnogentSession) UserID() string  { return s.userID }
 func (s *gnogentSession) State() session.State {
 	return &gnogentState{mu: &s.mu, data: s.state}
 }
@@ -377,113 +477,6 @@ func (e gnogentEvents) At(i int) *session.Event {
 		return e[i]
 	}
 	return nil
-}
-
-// stateJSON handles GORM JSON serialization for map[string]any.
-type stateJSON map[string]any
-
-func (s stateJSON) Value() (driver.Value, error) {
-	if s == nil {
-		return "{}", nil
-	}
-	b, err := json.Marshal(map[string]any(s))
-	if err != nil {
-		return nil, err
-	}
-	return string(b), nil
-}
-
-func (s *stateJSON) Scan(value any) error {
-	if value == nil {
-		*s = make(stateJSON)
-		return nil
-	}
-	var raw []byte
-	switch v := value.(type) {
-	case []byte:
-		raw = v
-	case string:
-		raw = []byte(v)
-	default:
-		return fmt.Errorf("stateJSON.Scan: unsupported type %T", value)
-	}
-	m := make(map[string]any)
-	if err := json.Unmarshal(raw, &m); err != nil {
-		return err
-	}
-	*s = stateJSON(m)
-	return nil
-}
-
-func (stateJSON) GormDataType() string { return "jsonb" }
-
-func (stateJSON) GormDBDataType(db *gorm.DB, _ *schema.Field) string {
-	switch db.Dialector.Name() {
-	case "postgres":
-		return "JSONB"
-	default:
-		return "TEXT"
-	}
-}
-
-func (s stateJSON) GormValue(_ context.Context, db *gorm.DB) clause.Expr {
-	if s == nil {
-		return gorm.Expr("'{}'")
-	}
-	data, _ := json.Marshal(map[string]any(s))
-	return gorm.Expr("?", string(data))
-}
-
-// eventJSON handles GORM JSON serialization for *session.Event.
-type eventJSON struct {
-	Event *session.Event
-}
-
-func (e eventJSON) Value() (driver.Value, error) {
-	if e.Event == nil {
-		return nil, nil
-	}
-	b, err := json.Marshal(e.Event)
-	if err != nil {
-		return nil, err
-	}
-	return string(b), nil
-}
-
-func (e *eventJSON) Scan(value any) error {
-	if value == nil {
-		e.Event = nil
-		return nil
-	}
-	var raw []byte
-	switch v := value.(type) {
-	case []byte:
-		raw = v
-	case string:
-		raw = []byte(v)
-	default:
-		return fmt.Errorf("eventJSON.Scan: unsupported type %T", value)
-	}
-	return json.Unmarshal(raw, &e.Event)
-}
-
-func (eventJSON) GormDataType() string { return "jsonb" }
-
-func (eventJSON) GormDBDataType(db *gorm.DB, _ *schema.Field) string {
-	switch db.Dialector.Name() {
-	case "postgres":
-		return "JSONB"
-	default:
-		return "TEXT"
-	}
-}
-
-func (e eventJSON) GormValue(_ context.Context, db *gorm.DB) clause.Expr {
-	if e.Event == nil {
-		return gorm.Expr("NULL")
-	}
-	data, _ := json.Marshal(e.Event)
-	return gorm.Expr("?", string(data))
 }
 
 var _ session.Service = (*GnogentSessionService)(nil)

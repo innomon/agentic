@@ -2,7 +2,8 @@ package memory
 
 import (
 	"context"
-	"database/sql/driver"
+	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -13,54 +14,105 @@ import (
 	"google.golang.org/adk/v2/memory"
 	"google.golang.org/adk/v2/session"
 	"google.golang.org/genai"
-
-	"gorm.io/driver/postgres"
-	"gorm.io/driver/sqlite"
-	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
-	"gorm.io/gorm/schema"
+	"sqlite-p2p/pkg/p2p"
 )
 
-func OpenDatabaseMemoryService(driverName, dsn string, autoMigrate bool) (*DatabaseMemoryService, error) {
-	var dialector gorm.Dialector
-	switch driverName {
-	case "postgres":
-		dialector = postgres.Open(dsn)
-	case "sqlite":
-		dialector = sqlite.Open(dsn)
-	default:
-		return nil, fmt.Errorf("unsupported driver %q (supported: postgres, sqlite)", driverName)
-	}
+// Options configures the sqlite-p2p backed DatabaseMemoryService.
+type Options struct {
+	DBPath     string
+	DSN        string
+	EnableWAL  bool
+	SwarmTopic string
+	SwarmPort  int
+	Bootstrap  []string
+}
 
-	db, err := gorm.Open(dialector, &gorm.Config{})
-	if err != nil {
-		return nil, fmt.Errorf("failed to open database: %w", err)
-	}
+const memoryEntriesDDL = `
+CREATE TABLE IF NOT EXISTS memory_entries (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	event_id TEXT DEFAULT '',
+	app_name TEXT NOT NULL,
+	user_id TEXT NOT NULL,
+	session_id TEXT NOT NULL,
+	author TEXT DEFAULT '',
+	timestamp DATETIME,
+	content TEXT,
+	words TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_mem_app_user ON memory_entries(app_name, user_id);
+CREATE INDEX IF NOT EXISTS idx_mem_event_id ON memory_entries(event_id);
+`
 
-	svc := NewDatabaseMemoryService(db)
-	if autoMigrate {
-		if err := svc.AutoMigrate(); err != nil {
-			return nil, fmt.Errorf("failed to auto-migrate: %w", err)
+func resolveDBPath(dbPath, dsn string) string {
+	p := strings.TrimSpace(dbPath)
+	if p == "" {
+		p = strings.TrimSpace(dsn)
+	}
+	if p == "" || strings.HasPrefix(p, "postgres://") || strings.HasPrefix(p, "postgresql://") {
+		return ":memory:"
+	}
+	return p
+}
+
+func parseSwarmTopic(raw string) [32]byte {
+	var topic [32]byte
+	clean := strings.TrimSpace(raw)
+	if clean == "" {
+		return topic
+	}
+	if len(clean) == 64 {
+		if decoded, err := hex.DecodeString(clean); err == nil && len(decoded) == 32 {
+			copy(topic[:], decoded)
+			return topic
 		}
+	}
+	copy(topic[:], []byte(clean))
+	return topic
+}
+
+// OpenDatabaseMemoryServiceWithOptions opens a DatabaseMemoryService backed by sqlite-p2p.
+func OpenDatabaseMemoryServiceWithOptions(opts Options) (*DatabaseMemoryService, error) {
+	dbPath := resolveDBPath(opts.DBPath, opts.DSN)
+	p2pOpts := p2p.EngineOptions{
+		DBPath:     dbPath,
+		EnableWAL:  opts.EnableWAL,
+		SwarmTopic: parseSwarmTopic(opts.SwarmTopic),
+		SwarmPort:  opts.SwarmPort,
+		Bootstrap:  opts.Bootstrap,
+	}
+
+	engine, err := p2p.OpenEngine(p2pOpts)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open sqlite-p2p engine: %w", err)
+	}
+
+	svc := &DatabaseMemoryService{
+		engine: engine,
+		db:     engine.DB(),
+	}
+	if err := svc.AutoMigrate(); err != nil {
+		_ = engine.Close()
+		return nil, fmt.Errorf("failed to initialize memory schema: %w", err)
 	}
 	return svc, nil
 }
 
-// storageMemoryEntry corresponds to the 'memory_entries' table.
-type storageMemoryEntry struct {
-	ID        uint        `gorm:"primaryKey;autoIncrement"`
-	EventID   string      `gorm:"index:idx_mem_event_id"`
-	AppName   string      `gorm:"index:idx_mem_app_user;not null"`
-	UserID    string      `gorm:"index:idx_mem_app_user;not null"`
-	SessionID string      `gorm:"not null"`
-	Author    string
-	Timestamp time.Time
-	Content   contentJSON `gorm:"type:jsonb"`
-	Words     wordsJSON   `gorm:"type:jsonb"`
+// OpenDatabaseMemoryService opens a DatabaseMemoryService for backward compatibility.
+func OpenDatabaseMemoryService(_, dsn string, autoMigrate bool) (*DatabaseMemoryService, error) {
+	return OpenDatabaseMemoryServiceWithOptions(Options{DSN: dsn})
 }
 
-func (storageMemoryEntry) TableName() string {
-	return "memory_entries"
+// storageMemoryEntry represents a single row in the 'memory_entries' table.
+type storageMemoryEntry struct {
+	ID        uint
+	EventID   string
+	AppName   string
+	UserID    string
+	SessionID string
+	Author    string
+	Timestamp time.Time
+	Content   *genai.Content
+	Words     map[string]struct{}
 }
 
 var (
@@ -68,19 +120,32 @@ var (
 	_ memory.EventAdder = (*DatabaseMemoryService)(nil)
 )
 
-// DatabaseMemoryService implements memory.Service backed by a database via GORM.
+// DatabaseMemoryService implements memory.Service and memory.EventAdder backed by sqlite-p2p.
 type DatabaseMemoryService struct {
-	db *gorm.DB
+	engine *p2p.Engine
+	db     *sql.DB
 }
 
-// NewDatabaseMemoryService creates a memory.Service from an existing *gorm.DB.
-func NewDatabaseMemoryService(db *gorm.DB) *DatabaseMemoryService {
+// NewDatabaseMemoryService creates a DatabaseMemoryService from an existing *sql.DB.
+func NewDatabaseMemoryService(db *sql.DB) *DatabaseMemoryService {
 	return &DatabaseMemoryService{db: db}
 }
 
-// AutoMigrate ensures the memory_entries table schema is up to date.
+// AutoMigrate ensures the memory_entries table schema is created.
 func (s *DatabaseMemoryService) AutoMigrate() error {
-	return s.db.AutoMigrate(&storageMemoryEntry{})
+	_, err := s.db.Exec(memoryEntriesDDL)
+	return err
+}
+
+// Close closes the underlying sqlite-p2p engine or database connection.
+func (s *DatabaseMemoryService) Close() error {
+	if s.engine != nil {
+		return s.engine.Close()
+	}
+	if s.db != nil {
+		return s.db.Close()
+	}
+	return nil
 }
 
 func buildMemoryEntry(appName, userID, sid string, event *session.Event) (storageMemoryEntry, bool) {
@@ -115,9 +180,29 @@ func buildMemoryEntry(appName, userID, sid string, event *session.Event) (storag
 		SessionID: sid,
 		Author:    event.Author,
 		Timestamp: event.Timestamp,
-		Content:   contentJSON{Content: &contentCopy},
-		Words:     wordsJSON(words),
+		Content:   &contentCopy,
+		Words:     words,
 	}, true
+}
+
+func marshalEntryFields(e storageMemoryEntry) (string, string, error) {
+	var contentStr string
+	if e.Content != nil {
+		b, err := json.Marshal(e.Content)
+		if err != nil {
+			return "", "", err
+		}
+		contentStr = string(b)
+	}
+	wordList := make([]string, 0, len(e.Words))
+	for w := range e.Words {
+		wordList = append(wordList, w)
+	}
+	wb, err := json.Marshal(wordList)
+	if err != nil {
+		return "", "", err
+	}
+	return contentStr, string(wb), nil
 }
 
 // AddSessionToMemory ingests a session's LLM responses into the database.
@@ -131,7 +216,6 @@ func (s *DatabaseMemoryService) AddSessionToMemory(ctx context.Context, curSessi
 	sid := curSession.ID()
 
 	var entries []storageMemoryEntry
-
 	if events := curSession.Events(); events != nil {
 		for event := range events.All() {
 			if entry, ok := buildMemoryEntry(appName, userID, sid, event); ok {
@@ -140,20 +224,38 @@ func (s *DatabaseMemoryService) AddSessionToMemory(ctx context.Context, curSessi
 		}
 	}
 
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("app_name = ? AND user_id = ? AND session_id = ?", appName, userID, sid).
-			Delete(&storageMemoryEntry{}).Error; err != nil {
-			return fmt.Errorf("failed to clear old memory entries: %w", err)
-		}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 
-		if len(entries) > 0 {
-			if err := tx.Create(&entries).Error; err != nil {
-				return fmt.Errorf("failed to insert memory entries: %w", err)
+	if _, err := tx.ExecContext(ctx, `DELETE FROM memory_entries WHERE app_name = ? AND user_id = ? AND session_id = ?`, appName, userID, sid); err != nil {
+		return fmt.Errorf("failed to clear old memory entries: %w", err)
+	}
+
+	if len(entries) > 0 {
+		stmt, err := tx.PrepareContext(ctx, `
+			INSERT INTO memory_entries (event_id, app_name, user_id, session_id, author, timestamp, content, words)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		`)
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
+
+		for _, e := range entries {
+			cStr, wStr, err := marshalEntryFields(e)
+			if err != nil {
+				return err
+			}
+			if _, err := stmt.ExecContext(ctx, e.EventID, e.AppName, e.UserID, e.SessionID, e.Author, e.Timestamp.UTC(), cStr, wStr); err != nil {
+				return fmt.Errorf("failed to insert memory entry: %w", err)
 			}
 		}
+	}
 
-		return nil
-	})
+	return tx.Commit()
 }
 
 // AddEventsToMemory appends an incremental batch of events to the database memory service.
@@ -172,37 +274,51 @@ func (s *DatabaseMemoryService) AddEventsToMemory(ctx context.Context, req *memo
 		return nil
 	}
 
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var existing []storageMemoryEntry
-		if err := tx.Where("app_name = ? AND user_id = ? AND session_id = ?", req.AppName, req.UserID, req.SessionID).
-			Find(&existing).Error; err != nil {
-			return fmt.Errorf("failed to check existing memory entries: %w", err)
-		}
-		existingIDs := make(map[string]struct{}, len(existing))
-		for _, e := range existing {
-			if e.EventID != "" {
-				existingIDs[e.EventID] = struct{}{}
-			}
-		}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 
-		var toInsert []storageMemoryEntry
-		for _, entry := range entries {
-			if entry.EventID != "" {
-				if _, exists := existingIDs[entry.EventID]; exists {
-					continue
-				}
-				existingIDs[entry.EventID] = struct{}{}
-			}
-			toInsert = append(toInsert, entry)
+	rows, err := tx.QueryContext(ctx, `SELECT event_id FROM memory_entries WHERE app_name = ? AND user_id = ? AND session_id = ? AND event_id != ''`, req.AppName, req.UserID, req.SessionID)
+	if err != nil {
+		return fmt.Errorf("failed to check existing memory entries: %w", err)
+	}
+	existingIDs := make(map[string]struct{})
+	for rows.Next() {
+		var eid string
+		if err := rows.Scan(&eid); err == nil && eid != "" {
+			existingIDs[eid] = struct{}{}
 		}
+	}
+	rows.Close()
 
-		if len(toInsert) > 0 {
-			if err := tx.Create(&toInsert).Error; err != nil {
-				return fmt.Errorf("failed to insert incremental memory entries: %w", err)
+	stmt, err := tx.PrepareContext(ctx, `
+		INSERT INTO memory_entries (event_id, app_name, user_id, session_id, author, timestamp, content, words)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+
+	for _, entry := range entries {
+		if entry.EventID != "" {
+			if _, exists := existingIDs[entry.EventID]; exists {
+				continue
 			}
+			existingIDs[entry.EventID] = struct{}{}
 		}
-		return nil
-	})
+		cStr, wStr, err := marshalEntryFields(entry)
+		if err != nil {
+			return err
+		}
+		if _, err := stmt.ExecContext(ctx, entry.EventID, entry.AppName, entry.UserID, entry.SessionID, entry.Author, entry.Timestamp.UTC(), cStr, wStr); err != nil {
+			return fmt.Errorf("failed to insert incremental memory entries: %w", err)
+		}
+	}
+
+	return tx.Commit()
 }
 
 // SearchMemory returns memory entries matching the query by keyword intersection,
@@ -211,33 +327,53 @@ func (s *DatabaseMemoryService) SearchMemory(ctx context.Context, req *memory.Se
 	if req == nil {
 		return nil, fmt.Errorf("memory: SearchRequest must not be nil")
 	}
-	var entries []storageMemoryEntry
 
-	if err := s.db.WithContext(ctx).
-		Where("app_name = ? AND user_id = ?", req.AppName, req.UserID).
-		Find(&entries).Error; err != nil {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT event_id, author, timestamp, content, words
+		FROM memory_entries
+		WHERE app_name = ? AND user_id = ?
+		ORDER BY id ASC
+	`, req.AppName, req.UserID)
+	if err != nil {
 		return nil, fmt.Errorf("failed to search memory: %w", err)
 	}
+	defer rows.Close()
 
-	if len(entries) == 0 {
+	queryWords := extractWords(req.Query)
+	if len(queryWords) == 0 {
 		return &memory.SearchResponse{}, nil
 	}
 
-	queryWords := extractWords(req.Query)
-
 	res := &memory.SearchResponse{}
-	for _, e := range entries {
-		if checkMapsIntersect(map[string]struct{}(e.Words), queryWords) {
+	for rows.Next() {
+		var eventID, author, contentStr, wordsStr string
+		var ts time.Time
+		if err := rows.Scan(&eventID, &author, &ts, &contentStr, &wordsStr); err != nil {
+			return nil, err
+		}
+
+		var wordList []string
+		_ = json.Unmarshal([]byte(wordsStr), &wordList)
+		wordMap := make(map[string]struct{}, len(wordList))
+		for _, w := range wordList {
+			wordMap[w] = struct{}{}
+		}
+
+		if checkMapsIntersect(wordMap, queryWords) {
+			var content *genai.Content
+			if contentStr != "" {
+				_ = json.Unmarshal([]byte(contentStr), &content)
+			}
 			res.Memories = append(res.Memories, memory.Entry{
-				ID:        e.EventID,
-				Content:   e.Content.Content,
-				Author:    e.Author,
-				Timestamp: e.Timestamp,
+				ID:        eventID,
+				Content:   content,
+				Author:    author,
+				Timestamp: ts,
 			})
 		}
 	}
 
-	return res, nil
+	return res, rows.Err()
 }
 
 func checkMapsIntersect(m1, m2 map[string]struct{}) bool {
@@ -266,124 +402,4 @@ func extractWords(text string) map[string]struct{} {
 		res[strings.ToLower(s)] = struct{}{}
 	}
 	return res
-}
-
-// contentJSON handles JSON serialization of *genai.Content for GORM.
-type contentJSON struct {
-	Content *genai.Content
-}
-
-func (c contentJSON) Value() (driver.Value, error) {
-	if c.Content == nil {
-		return nil, nil
-	}
-	b, err := json.Marshal(c.Content)
-	if err != nil {
-		return nil, err
-	}
-	return string(b), nil
-}
-
-func (c *contentJSON) Scan(value any) error {
-	if value == nil {
-		c.Content = nil
-		return nil
-	}
-	var bytes []byte
-	switch v := value.(type) {
-	case []byte:
-		bytes = v
-	case string:
-		bytes = []byte(v)
-	default:
-		return fmt.Errorf("contentJSON.Scan: unsupported type %T", value)
-	}
-	return json.Unmarshal(bytes, &c.Content)
-}
-
-func (contentJSON) GormDataType() string { return "jsonb" }
-
-func (contentJSON) GormDBDataType(db *gorm.DB, _ *schema.Field) string {
-	switch db.Dialector.Name() {
-	case "postgres":
-		return "JSONB"
-	default:
-		return "TEXT"
-	}
-}
-
-func (c contentJSON) GormValue(_ context.Context, db *gorm.DB) clause.Expr {
-	if c.Content == nil {
-		return gorm.Expr("NULL")
-	}
-	data, _ := json.Marshal(c.Content)
-	return gorm.Expr("?", string(data))
-}
-
-// wordsJSON handles JSON serialization of the word set for GORM.
-// Stored as a JSON array of strings.
-type wordsJSON map[string]struct{}
-
-func (w wordsJSON) Value() (driver.Value, error) {
-	if w == nil {
-		return "[]", nil
-	}
-	keys := make([]string, 0, len(w))
-	for k := range w {
-		keys = append(keys, k)
-	}
-	b, err := json.Marshal(keys)
-	if err != nil {
-		return nil, err
-	}
-	return string(b), nil
-}
-
-func (w *wordsJSON) Scan(value any) error {
-	if value == nil {
-		*w = make(wordsJSON)
-		return nil
-	}
-	var bytes []byte
-	switch v := value.(type) {
-	case []byte:
-		bytes = v
-	case string:
-		bytes = []byte(v)
-	default:
-		return fmt.Errorf("wordsJSON.Scan: unsupported type %T", value)
-	}
-	var keys []string
-	if err := json.Unmarshal(bytes, &keys); err != nil {
-		return err
-	}
-	m := make(wordsJSON, len(keys))
-	for _, k := range keys {
-		m[k] = struct{}{}
-	}
-	*w = m
-	return nil
-}
-
-func (wordsJSON) GormDataType() string { return "jsonb" }
-
-func (wordsJSON) GormDBDataType(db *gorm.DB, _ *schema.Field) string {
-	switch db.Dialector.Name() {
-	case "postgres":
-		return "JSONB"
-	default:
-		return "TEXT"
-	}
-}
-
-func (w wordsJSON) GormValue(_ context.Context, db *gorm.DB) clause.Expr {
-	if w == nil {
-		return gorm.Expr("'[]'")
-	}
-	keys := make([]string, 0, len(w))
-	for k := range w {
-		keys = append(keys, k)
-	}
-	data, _ := json.Marshal(keys)
-	return gorm.Expr("?", string(data))
 }

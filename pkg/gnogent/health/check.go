@@ -1,18 +1,21 @@
 package health
 
 import (
+	"database/sql"
+
 	"github.com/innomon/agentic/pkg/gnogent/auth"
 	"github.com/innomon/agentic/pkg/gnovm"
-
-	"gorm.io/gorm"
 )
 
 type DiagnosticReport struct{ Database, GnoVM, Auth, Ready bool }
 
-func RunDiagnostics(db *gorm.DB, vm *gnovm.MachineWrapper, pubKeyPath string) DiagnosticReport {
+func RunDiagnostics(db *sql.DB, vm *gnovm.MachineWrapper, pubKeyPath string) DiagnosticReport {
 	r := DiagnosticReport{}
 
-	r.Database = db.Exec("SELECT 1").Error == nil
+	if db != nil {
+		_, err := db.Exec("SELECT 1")
+		r.Database = err == nil
+	}
 	r.GnoVM = vm != nil
 	_, err := auth.LoadPublicKey(pubKeyPath)
 	r.Auth = err == nil

@@ -2,19 +2,20 @@ package userdb
 
 import (
 	"context"
-	"database/sql/driver"
+	"database/sql"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
 	"time"
 
-	"gorm.io/driver/postgres"
-	"gorm.io/driver/sqlite"
-	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
-	"gorm.io/gorm/schema"
+	"sqlite-p2p/pkg/p2p"
 )
+
+// ErrUserNotFound is returned when a user ID does not exist in UserDB.
+var ErrUserNotFound = errors.New("user not found")
 
 type UserStatus string
 
@@ -32,148 +33,129 @@ type UserProfile struct {
 
 type UserMetadata struct {
 	UpdateTimestamp time.Time `json:"update_timestamp"`
-	UpdatedBy      string    `json:"updated_by"`
-	Channel        string    `json:"channel"`
+	UpdatedBy       string    `json:"updated_by"`
+	Channel         string    `json:"channel"`
 }
 
-type UserRecord struct {
-	UserID   string      `gorm:"primaryKey;column:user_id"`
-	Status   UserStatus  `gorm:"column:status;default:Pending"`
-	Profile  ProfileJSON `gorm:"column:profile;type:jsonb"`
-	Metadata MetaJSON    `gorm:"column:metadata;type:jsonb"`
-}
-
-func (UserRecord) TableName() string { return "users" }
-
-// ProfileJSON handles JSON serialization of UserProfile for GORM.
+// ProfileJSON wraps UserProfile for structural compatibility.
 type ProfileJSON struct {
 	UserProfile
 }
 
-func (p ProfileJSON) Value() (driver.Value, error) {
-	b, err := json.Marshal(p.UserProfile)
-	if err != nil {
-		return nil, err
-	}
-	return string(b), nil
-}
-
-func (p *ProfileJSON) Scan(value any) error {
-	if value == nil {
-		p.UserProfile = UserProfile{}
-		return nil
-	}
-	var bytes []byte
-	switch v := value.(type) {
-	case []byte:
-		bytes = v
-	case string:
-		bytes = []byte(v)
-	default:
-		return fmt.Errorf("ProfileJSON.Scan: unsupported type %T", value)
-	}
-	return json.Unmarshal(bytes, &p.UserProfile)
-}
-
-func (ProfileJSON) GormDataType() string { return "jsonb" }
-
-func (ProfileJSON) GormDBDataType(db *gorm.DB, _ *schema.Field) string {
-	switch db.Dialector.Name() {
-	case "postgres":
-		return "JSONB"
-	default:
-		return "TEXT"
-	}
-}
-
-func (p ProfileJSON) GormValue(_ context.Context, db *gorm.DB) clause.Expr {
-	data, _ := json.Marshal(p.UserProfile)
-	return gorm.Expr("?", string(data))
-}
-
-// MetaJSON handles JSON serialization of UserMetadata for GORM.
+// MetaJSON wraps UserMetadata for structural compatibility.
 type MetaJSON struct {
 	UserMetadata
 }
 
-func (m MetaJSON) Value() (driver.Value, error) {
-	b, err := json.Marshal(m.UserMetadata)
-	if err != nil {
-		return nil, err
-	}
-	return string(b), nil
+type UserRecord struct {
+	UserID   string      `json:"user_id"`
+	Status   UserStatus  `json:"status"`
+	Profile  ProfileJSON `json:"profile"`
+	Metadata MetaJSON    `json:"metadata"`
 }
 
-func (m *MetaJSON) Scan(value any) error {
-	if value == nil {
-		m.UserMetadata = UserMetadata{}
-		return nil
-	}
-	var bytes []byte
-	switch v := value.(type) {
-	case []byte:
-		bytes = v
-	case string:
-		bytes = []byte(v)
-	default:
-		return fmt.Errorf("MetaJSON.Scan: unsupported type %T", value)
-	}
-	return json.Unmarshal(bytes, &m.UserMetadata)
+func (UserRecord) TableName() string { return "users" }
+
+// Options configures a sqlite-p2p backed UserDB.
+type Options struct {
+	DBPath     string
+	DSN        string
+	EnableWAL  bool
+	SwarmTopic string
+	SwarmPort  int
+	Bootstrap  []string
 }
 
-func (MetaJSON) GormDataType() string { return "jsonb" }
+const usersTableDDL = `
+CREATE TABLE IF NOT EXISTS users (
+	user_id TEXT PRIMARY KEY,
+	status TEXT NOT NULL DEFAULT 'Pending',
+	profile TEXT NOT NULL DEFAULT '{}',
+	metadata TEXT NOT NULL DEFAULT '{}'
+);
+`
 
-func (MetaJSON) GormDBDataType(db *gorm.DB, _ *schema.Field) string {
-	switch db.Dialector.Name() {
-	case "postgres":
-		return "JSONB"
-	default:
-		return "TEXT"
+func resolveDBPath(dbPath, dsn string) string {
+	p := strings.TrimSpace(dbPath)
+	if p == "" {
+		p = strings.TrimSpace(dsn)
 	}
+	if p == "" || strings.HasPrefix(p, "postgres://") || strings.HasPrefix(p, "postgresql://") {
+		return ":memory:"
+	}
+	return p
 }
 
-func (m MetaJSON) GormValue(_ context.Context, db *gorm.DB) clause.Expr {
-	data, _ := json.Marshal(m.UserMetadata)
-	return gorm.Expr("?", string(data))
+func parseSwarmTopic(raw string) [32]byte {
+	var topic [32]byte
+	clean := strings.TrimSpace(raw)
+	if clean == "" {
+		return topic
+	}
+	if len(clean) == 64 {
+		if decoded, err := hex.DecodeString(clean); err == nil && len(decoded) == 32 {
+			copy(topic[:], decoded)
+			return topic
+		}
+	}
+	copy(topic[:], []byte(clean))
+	return topic
 }
 
 type UserDB struct {
-	db         *gorm.DB
+	engine     *p2p.Engine
+	db         *sql.DB
 	mu         sync.RWMutex
 	adminUsers map[string]bool
 }
 
-func Open(driverName, dsn string, autoMigrate bool) (*UserDB, error) {
-	var dialector gorm.Dialector
-	switch driverName {
-	case "postgres":
-		dialector = postgres.Open(dsn)
-	case "sqlite":
-		dialector = sqlite.Open(dsn)
-	default:
-		return nil, fmt.Errorf("unsupported driver %q (supported: postgres, sqlite)", driverName)
-	}
-
-	db, err := gorm.Open(dialector, &gorm.Config{})
+// OpenWithOptions initializes a sqlite-p2p backed UserDB.
+func OpenWithOptions(opts Options) (*UserDB, error) {
+	engine, err := p2p.OpenEngine(p2p.EngineOptions{
+		DBPath:     resolveDBPath(opts.DBPath, opts.DSN),
+		EnableWAL:  opts.EnableWAL,
+		SwarmTopic: parseSwarmTopic(opts.SwarmTopic),
+		SwarmPort:  opts.SwarmPort,
+		Bootstrap:  opts.Bootstrap,
+	})
 	if err != nil {
-		return nil, fmt.Errorf("failed to open database: %w", err)
+		return nil, fmt.Errorf("failed to open sqlite-p2p engine for userdb: %w", err)
 	}
 
-	udb := NewUserDB(db)
-	if autoMigrate {
-		if err := udb.AutoMigrate(); err != nil {
-			return nil, fmt.Errorf("failed to auto-migrate: %w", err)
-		}
+	udb := &UserDB{
+		engine:     engine,
+		db:         engine.DB(),
+		adminUsers: make(map[string]bool),
+	}
+	if err := udb.AutoMigrate(); err != nil {
+		_ = engine.Close()
+		return nil, fmt.Errorf("failed to initialize users table: %w", err)
 	}
 	return udb, nil
 }
 
-func NewUserDB(db *gorm.DB) *UserDB {
+// Open opens a UserDB instance (supporting legacy driver/dsn arguments).
+func Open(_, dsn string, _ bool) (*UserDB, error) {
+	return OpenWithOptions(Options{DSN: dsn})
+}
+
+func NewUserDB(db *sql.DB) *UserDB {
 	return &UserDB{db: db, adminUsers: make(map[string]bool)}
 }
 
+func (u *UserDB) Close() error {
+	if u.engine != nil {
+		return u.engine.Close()
+	}
+	if u.db != nil {
+		return u.db.Close()
+	}
+	return nil
+}
+
 func (u *UserDB) AutoMigrate() error {
-	return u.db.AutoMigrate(&UserRecord{})
+	_, err := u.db.Exec(usersTableDDL)
+	return err
 }
 
 func (u *UserDB) SetAdminUsers(admins []string) {
@@ -192,15 +174,48 @@ func (u *UserDB) IsAdmin(userID string) bool {
 }
 
 func (u *UserDB) GetUser(ctx context.Context, userID string) (*UserRecord, error) {
+	row := u.db.QueryRowContext(ctx, `
+		SELECT user_id, status, profile, metadata
+		FROM users
+		WHERE user_id = ?
+	`, userID)
+
 	var rec UserRecord
-	if err := u.db.WithContext(ctx).Where("user_id = ?", userID).First(&rec).Error; err != nil {
+	var statusStr, profileStr, metaStr string
+	if err := row.Scan(&rec.UserID, &statusStr, &profileStr, &metaStr); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("failed to get user %q: %w", userID, ErrUserNotFound)
+		}
 		return nil, fmt.Errorf("failed to get user %q: %w", userID, err)
+	}
+	rec.Status = UserStatus(statusStr)
+	if profileStr != "" {
+		_ = json.Unmarshal([]byte(profileStr), &rec.Profile.UserProfile)
+	}
+	if metaStr != "" {
+		_ = json.Unmarshal([]byte(metaStr), &rec.Metadata.UserMetadata)
 	}
 	return &rec, nil
 }
 
 func (u *UserDB) CreateUser(ctx context.Context, rec *UserRecord) error {
-	if err := u.db.WithContext(ctx).Create(rec).Error; err != nil {
+	status := rec.Status
+	if status == "" {
+		status = StatusPending
+	}
+	profBytes, err := json.Marshal(rec.Profile.UserProfile)
+	if err != nil {
+		return err
+	}
+	metaBytes, err := json.Marshal(rec.Metadata.UserMetadata)
+	if err != nil {
+		return err
+	}
+	_, err = u.db.ExecContext(ctx, `
+		INSERT INTO users (user_id, status, profile, metadata)
+		VALUES (?, ?, ?, ?)
+	`, rec.UserID, string(status), string(profBytes), string(metaBytes))
+	if err != nil {
 		return fmt.Errorf("failed to create user %q: %w", rec.UserID, err)
 	}
 	return nil
@@ -212,31 +227,52 @@ func (u *UserDB) UpdateUser(ctx context.Context, rec *UserRecord, callerID strin
 	}
 	rec.Metadata.UpdateTimestamp = time.Now().UTC()
 	rec.Metadata.UpdatedBy = callerID
-	if err := u.db.WithContext(ctx).Save(rec).Error; err != nil {
+
+	profBytes, err := json.Marshal(rec.Profile.UserProfile)
+	if err != nil {
+		return err
+	}
+	metaBytes, err := json.Marshal(rec.Metadata.UserMetadata)
+	if err != nil {
+		return err
+	}
+
+	_, err = u.db.ExecContext(ctx, `
+		INSERT INTO users (user_id, status, profile, metadata)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT(user_id) DO UPDATE SET
+			status = excluded.status,
+			profile = excluded.profile,
+			metadata = excluded.metadata
+	`, rec.UserID, string(rec.Status), string(profBytes), string(metaBytes))
+	if err != nil {
 		return fmt.Errorf("failed to update user %q: %w", rec.UserID, err)
 	}
 	return nil
 }
 
 func (u *UserDB) DeleteUser(ctx context.Context, userID string) error {
-	if err := u.db.WithContext(ctx).Where("user_id = ?", userID).Delete(&UserRecord{}).Error; err != nil {
+	if _, err := u.db.ExecContext(ctx, `DELETE FROM users WHERE user_id = ?`, userID); err != nil {
 		return fmt.Errorf("failed to delete user %q: %w", userID, err)
 	}
 	return nil
 }
 
 func (u *UserDB) SetStatus(ctx context.Context, userID string, status UserStatus, callerID string) error {
-	result := u.db.WithContext(ctx).Model(&UserRecord{}).Where("user_id = ?", userID).Updates(map[string]any{
-		"status": status,
-		"metadata": MetaJSON{UserMetadata{
-			UpdateTimestamp: time.Now().UTC(),
-			UpdatedBy:      callerID,
-		}},
+	metaBytes, _ := json.Marshal(UserMetadata{
+		UpdateTimestamp: time.Now().UTC(),
+		UpdatedBy:       callerID,
 	})
-	if result.Error != nil {
-		return fmt.Errorf("failed to set status for user %q: %w", userID, result.Error)
+	res, err := u.db.ExecContext(ctx, `
+		UPDATE users
+		SET status = ?, metadata = ?
+		WHERE user_id = ?
+	`, string(status), string(metaBytes), userID)
+	if err != nil {
+		return fmt.Errorf("failed to set status for user %q: %w", userID, err)
 	}
-	if result.RowsAffected == 0 {
+	rows, _ := res.RowsAffected()
+	if rows == 0 {
 		return fmt.Errorf("user %q not found", userID)
 	}
 	return nil
@@ -253,13 +289,7 @@ func (u *UserDB) SetRoles(ctx context.Context, userID string, roles []string, ca
 	}
 
 	rec.Profile.Roles = roles
-	rec.Metadata.UpdateTimestamp = time.Now().UTC()
-	rec.Metadata.UpdatedBy = callerID
-
-	if err := u.db.WithContext(ctx).Save(rec).Error; err != nil {
-		return fmt.Errorf("failed to set roles for user %q: %w", userID, err)
-	}
-	return nil
+	return u.UpdateUser(ctx, rec, callerID)
 }
 
 func (u *UserDB) SetChannels(ctx context.Context, userID string, channels []string, callerID string) error {
@@ -269,13 +299,7 @@ func (u *UserDB) SetChannels(ctx context.Context, userID string, channels []stri
 	}
 
 	rec.Profile.Channels = channels
-	rec.Metadata.UpdateTimestamp = time.Now().UTC()
-	rec.Metadata.UpdatedBy = callerID
-
-	if err := u.db.WithContext(ctx).Save(rec).Error; err != nil {
-		return fmt.Errorf("failed to set channels for user %q: %w", userID, err)
-	}
-	return nil
+	return u.UpdateUser(ctx, rec, callerID)
 }
 
 func (u *UserDB) GetUserRoles(ctx context.Context, userID string) ([]string, error) {

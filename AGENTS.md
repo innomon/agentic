@@ -2,7 +2,7 @@
 
 ## Overview
 
-Agentic is a config-driven agentic framework built on Google's ADK-Go. It enables building multi-agent systems entirely through YAML configuration and WebAssembly plugins — no recompilation needed to add new use-cases.
+Agentic is a config-driven agentic framework built on Google's ADK-Go (`google.golang.org/adk/v2 v2.8.0`, Go 1.26.10+). It enables building multi-agent systems entirely through YAML configuration and WebAssembly plugins — no recompilation needed to add new use-cases.
 
 ## Commands
 
@@ -42,6 +42,7 @@ go mod tidy
 | `-openclaw` | Enable OpenClaw WebSocket gateway | `false` |
 | `-ahp` | Enable VS Code Agent Host Protocol launcher | `false` |
 | `-ahp-stdio` | Run VS Code Agent Host Protocol over stdio | `false` |
+| `-export-graph` | Export workflow graph to Mermaid format and exit | `false` |
 | `-a2a` | Enable A2A launcher | `false` |
 | `-api` | Enable REST API launcher | `true` |
 | `-port` | Port to listen on | `8080` |
@@ -117,6 +118,7 @@ agentic/
 │   │   ├── stdio/               # Subprocess stdio transport runner
 │   │   └── launcher/            # Web sublauncher for AHP
 │   ├── fsread/                  # Filesystem tool (fs_read)
+│   ├── hipporag/                # HippoRAG associative memory & multi-hop retrieval (sqlite-p2p)
 │   ├── compreg/
 │   │   └── compreg.go           # Global component register (shared map)
 │   ├── config/
@@ -129,11 +131,11 @@ agentic/
 │   ├── auth/
 │   │   └── verifier.go          # JWT RS256 token verification
 │   ├── memory/
-│   │   └── mem2db.go            # Database-backed memory service (GORM)
+│   │   └── mem2db.go            # sqlite-p2p backed memory service
 │   ├── prologmem/               # Prolog logic-based memory
 │   ├── routing/                 # Role-based routing agent
 │   ├── userdb/
-│   │   └── userdb.go            # User profile database (GORM)
+│   │   └── userdb.go            # User profile database (sqlite-p2p)
 │   ├── ml/                      # Local embedded LLM (pure Go, GGUF)
 │   ├── wasm/                    # WASM extension (wazero runtime)
 │   ├── openclaw/
@@ -153,10 +155,10 @@ agentic/
 
 ## Code Conventions
 
-- Use ADK-Go patterns for agent creation
-- Models are created via `google.golang.org/adk/model/gemini`
-- Agents use `google.golang.org/adk/agent/llmagent`
-- Launcher from `google.golang.org/adk/cmd/launcher`
+- Use ADK-Go v2 (`google.golang.org/adk/v2`) patterns for agent creation
+- Models are created via `google.golang.org/adk/v2/model/gemini`
+- Agents use `google.golang.org/adk/v2/agent/llmagent`
+- Launcher from `google.golang.org/adk/v2/cmd/launcher`
 - Use `universal.NewLauncher()` with custom sub-launchers
 - Agent functions should accept `(ctx context.Context, m model.LLM)` and return `(agent.Agent, error)`
 - Use `SubAgents` field in `llmagent.Config` for routing to sub-agents
@@ -227,7 +229,7 @@ tools:
 
 ## UserDB Tools
 
-The `userdb` tool type provides GORM-backed user profile management.
+The `userdb` tool type provides `sqlite-p2p`-backed user profile management.
 
 ```yaml
 tools:
@@ -235,15 +237,16 @@ tools:
     type: userdb
     op: get_profile
     db:
-      driver: postgres
-      dsn: postgres://user:pass@localhost/mydb
+      db_path: ./data/users.db
+      enable_wal: true
+      swarm_topic: "users-swarm"
 ```
 
 Operations: `get_profile`, `create_user`, `update_status`, `update_roles`, `update_channels`, `delete_user`.
 
 ## MCP Toolsets
 
-Agents can connect to external [Model Context Protocol](https://modelcontextprotocol.io/) servers.
+Agents can connect to external [Model Context Protocol](https://modelcontextprotocol.io/) servers. Supports optional `tool_name_prefix` (ADK v2.8.0+) to namespace exposed tools as `<prefix>_<name>`.
 
 ```yaml
 agents:
@@ -251,11 +254,12 @@ agents:
     model: gemini-flash
     mcp_toolsets:
       - endpoint: "${MCP_SERVER_URL:-http://localhost:8082}/mcp"
+        tool_name_prefix: "ext"
 ```
 
 ## Workflow (DAG) Configuration
 
-The `workflow` agent type executes Directed Acyclic Graphs (DAGs) using the ADK 2.0 workflow engine. Workflows consist of nodes (agents or tools) and edges that define conditional routing.
+The `workflow` agent type executes Directed Acyclic Graphs (DAGs) and cyclic feedback graphs using the ADK 2.0 workflow engine. Workflows consist of nodes (`agent`, `sub_workflow`, `tool`, or `wasm`) and edges that define conditional routing.
 
 ```yaml
 agents:
@@ -265,6 +269,7 @@ agents:
     nodes:
       - name: classify
         agent: ClassifierAgent
+        retries: 2
       - name: question_handler
         agent: QuestionAgent
       - name: default_handler
@@ -280,7 +285,7 @@ agents:
         route: "DEFAULT"
 ```
 
-Nodes can refer to either `agent` or `tool`. Edges support the following routing matches:
+Nodes can refer to `agent`, `sub_workflow`, `tool`, or `wasm`, and configure per-node `retries` (backed by `workflow.DefaultRetryConfig()`). Per ADK v2.8.0, all node and edge references are validated to reject absolute paths. Edges support the following routing matches:
 - `route: "DEFAULT"` (or `default` / empty) - matches the default route when no other conditional route matches.
 - `route: "true"` / `route: "false"` - matches boolean routing outputs.
 - `route: "123"` - matches integer routing outputs.
@@ -332,22 +337,60 @@ tools:
 
 Actions: `query`, `assert`, `retract`, `check`, `save`.
 
+## HippoRAG Associative Memory & Retrieval (sqlite-p2p)
+
+HippoRAG models human long-term memory via Hippocampal Indexing Theory: OpenIE triple extraction (neocortex), dense synonymy embedding linking (parahippocampal), and Personalized PageRank spreading activation (hippocampus), backed by decentralized `sqlite-p2p` replication.
+
+### HippoRAG Tool
+
+```yaml
+tools:
+  hipporag_retriever:
+    type: hipporag
+    description: "Associative memory and multi-hop knowledge retrieval tool"
+    db_path: ./data/hipporag.db
+    enable_wal: true
+    swarm_topic: "my-swarm-topic"
+    synonymy_threshold: 0.80
+    damping_factor: 0.85
+    top_k: 5
+```
+
+Operations: `query` (associative multi-hop search with explanation paths), `index` (document/passage indexing).
+
+### HippoRAG Memory Provider
+
+```yaml
+memory:
+  provider: hipporag # inmemory, database, gnogent, prolog, hipporag
+  db_path: ./data/hipporag.db
+  enable_wal: true
+  swarm_topic: "my-swarm-topic" # Optional P2P replication across agents
+  synonymy_threshold: 0.80
+  damping_factor: 0.85
+  top_k: 5
+```
+
 ## Session Configuration
 
 ```yaml
 session:
-  provider: database # inmemory, database, gnogent, vertexai
-  driver: postgres
-  dsn: postgres://user:pass@localhost/mydb
+  provider: sqlite-p2p # inmemory, sqlite-p2p, database, gnogent, vertexai
+  db_path: ./data/sessions.db
+  enable_wal: true
+  swarm_topic: "sessions-swarm"
 ```
 
 ## Memory Configuration
 
+Memory providers implement both `memory.Service` (`AddSessionToMemory`, `SearchMemory`) and ADK v2.8.0's `memory.EventAdder` (`AddEventsToMemory`) for incremental event ingestion and thought-part exclusion.
+
 ```yaml
 memory:
-  provider: database # inmemory, database, gnogent, prolog
-  driver: postgres
-  dsn: postgres://user:pass@localhost/mydb
+  provider: sqlite-p2p # inmemory, sqlite-p2p, database, gnogent, prolog, hipporag
+  db_path: ./data/memory.db
+  enable_wal: true
+  swarm_topic: "memory-swarm"
 ```
 
 ## Auth Configuration
@@ -390,7 +433,7 @@ plugins:
       custom_param: "value"
 ```
 
-For a full TinyGo WASM plugin implementation, build instructions, and config setup, see the [examples/wasm-plugin](file:///home/innomon/orez/adk/agentic/examples/wasm-plugin) directory.
+For a full TinyGo WASM plugin implementation, build instructions, and config setup, see the [examples/wasm-plugin](examples/wasm-plugin) directory.
 
 
 

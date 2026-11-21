@@ -122,13 +122,18 @@ type SandboxEntry struct {
 }
 
 type SessionConfig struct {
-	Provider        string `yaml:"provider"`
-	Driver          string `yaml:"driver"`
-	DSN             string `yaml:"dsn"`
-	AutoMigrate     bool   `yaml:"auto_migrate"`
-	Project         string `yaml:"project"`
-	Location        string `yaml:"location"`
-	ReasoningEngine string `yaml:"reasoning_engine"`
+	Provider        string   `yaml:"provider"`
+	Driver          string   `yaml:"driver"`
+	DSN             string   `yaml:"dsn"`
+	DBPath          string   `yaml:"db_path"`
+	EnableWAL       bool     `yaml:"enable_wal"`
+	SwarmTopic      string   `yaml:"swarm_topic"`
+	SwarmPort       int      `yaml:"swarm_port"`
+	Bootstrap       []string `yaml:"bootstrap"`
+	AutoMigrate     bool     `yaml:"auto_migrate"`
+	Project         string   `yaml:"project"`
+	Location        string   `yaml:"location"`
+	ReasoningEngine string   `yaml:"reasoning_engine"`
 }
 
 type MemoryConfig struct {

@@ -1,0 +1,61 @@
+models:
+  gemini-flash:
+    provider: gemini
+    model_id: gemini-2.0-flash
+    default: true
+
+tools:
+  hipporag_retriever:
+    type: hipporag
+    description: |
+      Associative memory and multi-hop knowledge retrieval tool powered by HippoRAG and sqlite-p2p.
+      Performs spreading activation via Personalized PageRank (PPR) across OpenIE knowledge graphs and dense synonymy links.
+
+      Usage:
+        - Query: {"action": "query", "query": "Where was Aristotle's teacher's school located?", "top_k": 5}
+        - Index: {"action": "index", "content": "Passage text...", "id": "optional_id"}
+    db_path: ./data/hipporag.db
+    enable_wal: true
+    swarm_topic: "hipporag-decentralized-agents-01"
+    synonymy_threshold: 0.80
+    damping_factor: 0.85
+    top_k: 5
+    parameters:
+      action:
+        type: string
+        description: "Action to perform: 'query' or 'index'"
+        required: false
+      query:
+        type: string
+        description: "The search query to retrieve associative multi-hop knowledge for"
+        required: false
+      content:
+        type: string
+        description: "Document passage text to index into hippocampal memory"
+        required: false
+      id:
+        type: string
+        description: "Optional custom document/passage ID"
+        required: false
+      top_k:
+        type: integer
+        description: "Number of relevant passages to retrieve"
+        required: false
+
+memory:
+  provider: hipporag
+  db_path: ./data/hipporag.db
+  enable_wal: true
+  swarm_topic: "hipporag-decentralized-agents-01"
+  synonymy_threshold: 0.80
+  damping_factor: 0.85
+  top_k: 5
+
+agents:
+  RootAgent:
+    model: gemini-flash
+    instruction: |
+      You are an associative reasoning assistant powered by HippoRAG neurobiologically-inspired long-term memory.
+      You can recall past conversational turns across sessions via automatic HippoRAG memory and perform deliberate multi-hop graph exploration using the `hipporag_retriever` tool.
+      When answering complex multi-hop questions, use `hipporag_retriever` to discover indirect connections and explain the entity paths that justify your conclusions.
+    tools: [hipporag_retriever]

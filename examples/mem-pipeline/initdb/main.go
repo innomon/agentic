@@ -1,13 +1,9 @@
-// Command initdb creates the agent_memories table and pgvector indexes
-// required by the mem-pipeline example.
+// Command initdb creates the agent_memories table and indexes
+// required by the mem-pipeline example using sqlite-p2p.
 //
 // Usage:
 //
-//	go run examples/mem-pipeline/initdb/main.go [dsn]
-//
-// If no DSN is provided it defaults to:
-//
-//	postgres://user:pass@localhost:5432/mem_pipeline?sslmode=disable
+//	go run examples/mem-pipeline/initdb/main.go [db_path]
 package main
 
 import (
@@ -15,45 +11,43 @@ import (
 	"log"
 	"os"
 
-	"gorm.io/driver/postgres"
-	"gorm.io/gorm"
+	"sqlite-p2p/pkg/p2p"
 )
 
-const defaultDSN = "postgres://user:pass@localhost:5432/mem_pipeline?sslmode=disable"
+const defaultDBPath = "mem_pipeline.db"
 
 const ddl = `
-CREATE EXTENSION IF NOT EXISTS vector;
-
 CREATE TABLE IF NOT EXISTS agent_memories (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL,
     session_id TEXT,
-    memory_type VARCHAR(20) CHECK (memory_type IN ('episodic', 'semantic', 'procedural')),
+    memory_type TEXT CHECK (memory_type IN ('episodic', 'semantic', 'procedural')),
     content TEXT NOT NULL,
-    content_embedding vector(768),
-    metadata JSONB DEFAULT '{}',
-    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    content_embedding BLOB,
+    metadata TEXT DEFAULT '{}',
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE INDEX IF NOT EXISTS idx_mem_lookup
     ON agent_memories (user_id, memory_type);
-
-CREATE INDEX IF NOT EXISTS idx_vector_search
-    ON agent_memories USING hnsw (content_embedding vector_cosine_ops);
 `
 
 func main() {
-	dsn := defaultDSN
+	dbPath := defaultDBPath
 	if len(os.Args) > 1 {
-		dsn = os.Args[1]
+		dbPath = os.Args[1]
 	}
 
-	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{})
+	engine, err := p2p.OpenEngine(p2p.EngineOptions{
+		DBPath:    dbPath,
+		EnableWAL: true,
+	})
 	if err != nil {
-		log.Fatalf("failed to connect: %v", err)
+		log.Fatalf("failed to open sqlite-p2p database: %v", err)
 	}
+	defer engine.Close()
 
-	if err := db.Exec(ddl).Error; err != nil {
+	if _, err := engine.DB().Exec(ddl); err != nil {
 		log.Fatalf("failed to execute schema: %v", err)
 	}
 
