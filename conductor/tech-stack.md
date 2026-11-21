@@ -11,3 +11,5 @@
 - **Logic Engine**: Prolog (`ichiban/prolog`)
 - **OKF Engine**: `pkg/okf` package implementing deterministic RAG chunking, full-text indexing, and taxonomy management.
 - **Editor Protocols**: VS Code Agent Host Protocol (AHP) engine (`pkg/ahp`) implementing JSON-RPC 2.0, dual WebSocket/Stdio transports, client-contributed tool proxying, and streaming over ADK-Go runner.
+- **Associative Memory & P2P Storage**: HippoRAG engine (`pkg/hipporag`) with Pure-Go Personalized PageRank, dense synonymy embeddings, OpenIE extraction, and `sqlite-p2p` decentralized replication mesh over Hyperswarm DHT.
+- **MCP Server Integration**: Remote toolset consumption via Model Context Protocol (`github.com/modelcontextprotocol/go-sdk`) for external quantitative financial tools (`hedge-mcp`).

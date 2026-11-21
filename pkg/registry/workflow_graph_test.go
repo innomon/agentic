@@ -79,3 +79,29 @@ func TestParseRoute(t *testing.T) {
 		t.Error("expected string route, got nil")
 	}
 }
+
+func TestWorkflowAgentConfig_RejectsAbsolutePaths(t *testing.T) {
+	badEdgeCfg := &WorkflowAgentConfig{
+		Nodes: []WorkflowNodeEntry{
+			{Name: "step1", Agent: "DrafterAgent"},
+		},
+		Edges: []WorkflowEdgeEntry{
+			{From: "START", To: "/abs/path/step1"},
+		},
+	}
+	if err := badEdgeCfg.Validate(); err == nil {
+		t.Fatal("expected Validate() to reject absolute path in workflow edge reference")
+	}
+
+	badNodeCfg := &WorkflowAgentConfig{
+		Nodes: []WorkflowNodeEntry{
+			{Name: "step1", Agent: "/abs/path/DrafterAgent"},
+		},
+		Edges: []WorkflowEdgeEntry{
+			{From: "START", To: "step1"},
+		},
+	}
+	if err := badNodeCfg.Validate(); err == nil {
+		t.Fatal("expected Validate() to reject absolute path in workflow node agent reference")
+	}
+}

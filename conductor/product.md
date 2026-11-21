@@ -30,3 +30,17 @@ The project aims to integrate OKF specification features into `agentic` through 
 - Interactive tool execution approvals with approval/rejection state channels.
 - Dual transports: WebSocket/HTTP sublauncher (`-ahp`) and framed Stdio transport (`-ahp-stdio` / `ahp-stdio`).
 
+## HippoRAG Associative Memory & Retrieval
+- Neurobiologically-inspired long-term associative memory based on Hippocampal Indexing Theory.
+- Unified core engine (`pkg/hipporag`) exposing an ADK Memory Provider (`memory: provider: hipporag`) and an ADK Tool Adapter (`tools: type: hipporag`).
+- OpenIE triple extraction (neocortex), dense synonymy embedding linking (parahippocampal), and Personalized PageRank (PPR) spreading activation (hippocampus).
+- Decentralized, peer-to-peer replicated graph and document storage backed by `sqlite-p2p` with Hyperswarm topic synchronization.
+
+## Hedge Trading Committee (MCP Edition)
+- Multi-agent financial trading committee architecture porting TradingAgents to ADK-Go.
+- Hierarchical orchestration: Master Trader delegates across 4 specialist sub-agents (`technical_analyst`, `fundamental_analyst`, `sentiment_analyst`, `risk_manager`).
+- Complete offloading of financial data retrieval and quantitative analytics to dedicated Model Context Protocol (MCP) servers (`hedge-mcp`).
+- Risk-governed consensus mechanism with risk manager veto power and position sizing enforcement.
+
+
+

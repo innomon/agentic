@@ -17,5 +17,5 @@
 - [x] Configure MCP server connection in the `agentic` config.
 
 ### Phase 3: Validation
-- [ ] Run the committee using `agentic` CLI.
-- [ ] Verify the Master Trader's decision process uses data from the MCP server.
+- [x] Run the committee using `agentic` CLI.
+- [x] Verify the Master Trader's decision process uses data from the MCP server.

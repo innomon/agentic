@@ -8,6 +8,7 @@ import (
 	"maps"
 	"strings"
 	"time"
+	"unicode"
 
 	"google.golang.org/adk/v2/memory"
 	"google.golang.org/adk/v2/session"
@@ -47,10 +48,11 @@ func OpenDatabaseMemoryService(driverName, dsn string, autoMigrate bool) (*Datab
 
 // storageMemoryEntry corresponds to the 'memory_entries' table.
 type storageMemoryEntry struct {
-	ID        uint   `gorm:"primaryKey;autoIncrement"`
-	AppName   string `gorm:"index:idx_mem_app_user;not null"`
-	UserID    string `gorm:"index:idx_mem_app_user;not null"`
-	SessionID string `gorm:"not null"`
+	ID        uint        `gorm:"primaryKey;autoIncrement"`
+	EventID   string      `gorm:"index:idx_mem_event_id"`
+	AppName   string      `gorm:"index:idx_mem_app_user;not null"`
+	UserID    string      `gorm:"index:idx_mem_app_user;not null"`
+	SessionID string      `gorm:"not null"`
 	Author    string
 	Timestamp time.Time
 	Content   contentJSON `gorm:"type:jsonb"`
@@ -60,6 +62,11 @@ type storageMemoryEntry struct {
 func (storageMemoryEntry) TableName() string {
 	return "memory_entries"
 }
+
+var (
+	_ memory.Service    = (*DatabaseMemoryService)(nil)
+	_ memory.EventAdder = (*DatabaseMemoryService)(nil)
+)
 
 // DatabaseMemoryService implements memory.Service backed by a database via GORM.
 type DatabaseMemoryService struct {
@@ -76,41 +83,61 @@ func (s *DatabaseMemoryService) AutoMigrate() error {
 	return s.db.AutoMigrate(&storageMemoryEntry{})
 }
 
+func buildMemoryEntry(appName, userID, sid string, event *session.Event) (storageMemoryEntry, bool) {
+	if event == nil || event.LLMResponse.Content == nil {
+		return storageMemoryEntry{}, false
+	}
+
+	words := make(map[string]struct{})
+	var visibleParts []*genai.Part
+	for _, part := range event.LLMResponse.Content.Parts {
+		if part == nil || part.Thought {
+			continue
+		}
+		visibleParts = append(visibleParts, part)
+		if part.Text == "" {
+			continue
+		}
+		maps.Copy(words, extractWords(part.Text))
+	}
+
+	if len(words) == 0 {
+		return storageMemoryEntry{}, false
+	}
+
+	contentCopy := *event.LLMResponse.Content
+	contentCopy.Parts = visibleParts
+
+	return storageMemoryEntry{
+		EventID:   event.ID,
+		AppName:   appName,
+		UserID:    userID,
+		SessionID: sid,
+		Author:    event.Author,
+		Timestamp: event.Timestamp,
+		Content:   contentJSON{Content: &contentCopy},
+		Words:     wordsJSON(words),
+	}, true
+}
+
 // AddSessionToMemory ingests a session's LLM responses into the database.
 // Re-adding the same session replaces its previous entries.
 func (s *DatabaseMemoryService) AddSessionToMemory(ctx context.Context, curSession session.Session) error {
+	if curSession == nil {
+		return fmt.Errorf("memory: session must not be nil")
+	}
 	appName := curSession.AppName()
 	userID := curSession.UserID()
 	sid := curSession.ID()
 
 	var entries []storageMemoryEntry
 
-	for event := range curSession.Events().All() {
-		if event.LLMResponse.Content == nil {
-			continue
-		}
-
-		words := make(map[string]struct{})
-		for _, part := range event.LLMResponse.Content.Parts {
-			if part.Text == "" {
-				continue
+	if events := curSession.Events(); events != nil {
+		for event := range events.All() {
+			if entry, ok := buildMemoryEntry(appName, userID, sid, event); ok {
+				entries = append(entries, entry)
 			}
-			maps.Copy(words, extractWords(part.Text))
 		}
-
-		if len(words) == 0 {
-			continue
-		}
-
-		entries = append(entries, storageMemoryEntry{
-			AppName:   appName,
-			UserID:    userID,
-			SessionID: sid,
-			Author:    event.Author,
-			Timestamp: event.Timestamp,
-			Content:   contentJSON{Content: event.LLMResponse.Content},
-			Words:     wordsJSON(words),
-		})
 	}
 
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -129,9 +156,61 @@ func (s *DatabaseMemoryService) AddSessionToMemory(ctx context.Context, curSessi
 	})
 }
 
+// AddEventsToMemory appends an incremental batch of events to the database memory service.
+func (s *DatabaseMemoryService) AddEventsToMemory(ctx context.Context, req *memory.AddEventsRequest) error {
+	if req == nil {
+		return fmt.Errorf("memory: AddEventsRequest must not be nil")
+	}
+
+	var entries []storageMemoryEntry
+	for _, event := range req.Events {
+		if entry, ok := buildMemoryEntry(req.AppName, req.UserID, req.SessionID, event); ok {
+			entries = append(entries, entry)
+		}
+	}
+	if len(entries) == 0 {
+		return nil
+	}
+
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var existing []storageMemoryEntry
+		if err := tx.Where("app_name = ? AND user_id = ? AND session_id = ?", req.AppName, req.UserID, req.SessionID).
+			Find(&existing).Error; err != nil {
+			return fmt.Errorf("failed to check existing memory entries: %w", err)
+		}
+		existingIDs := make(map[string]struct{}, len(existing))
+		for _, e := range existing {
+			if e.EventID != "" {
+				existingIDs[e.EventID] = struct{}{}
+			}
+		}
+
+		var toInsert []storageMemoryEntry
+		for _, entry := range entries {
+			if entry.EventID != "" {
+				if _, exists := existingIDs[entry.EventID]; exists {
+					continue
+				}
+				existingIDs[entry.EventID] = struct{}{}
+			}
+			toInsert = append(toInsert, entry)
+		}
+
+		if len(toInsert) > 0 {
+			if err := tx.Create(&toInsert).Error; err != nil {
+				return fmt.Errorf("failed to insert incremental memory entries: %w", err)
+			}
+		}
+		return nil
+	})
+}
+
 // SearchMemory returns memory entries matching the query by keyword intersection,
 // scoped to the given AppName and UserID.
 func (s *DatabaseMemoryService) SearchMemory(ctx context.Context, req *memory.SearchRequest) (*memory.SearchResponse, error) {
+	if req == nil {
+		return nil, fmt.Errorf("memory: SearchRequest must not be nil")
+	}
 	var entries []storageMemoryEntry
 
 	if err := s.db.WithContext(ctx).
@@ -150,6 +229,7 @@ func (s *DatabaseMemoryService) SearchMemory(ctx context.Context, req *memory.Se
 	for _, e := range entries {
 		if checkMapsIntersect(map[string]struct{}(e.Words), queryWords) {
 			res.Memories = append(res.Memories, memory.Entry{
+				ID:        e.EventID,
 				Content:   e.Content.Content,
 				Author:    e.Author,
 				Timestamp: e.Timestamp,
@@ -177,7 +257,9 @@ func checkMapsIntersect(m1, m2 map[string]struct{}) bool {
 
 func extractWords(text string) map[string]struct{} {
 	res := make(map[string]struct{})
-	for s := range strings.SplitSeq(text, " ") {
+	for s := range strings.FieldsFuncSeq(text, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsNumber(r) && r != '_'
+	}) {
 		if s == "" {
 			continue
 		}

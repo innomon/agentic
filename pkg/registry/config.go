@@ -132,11 +132,19 @@ type SessionConfig struct {
 }
 
 type MemoryConfig struct {
-	Provider    string `yaml:"provider"`
-	Driver      string `yaml:"driver"`
-	DSN         string `yaml:"dsn"`
-	AutoMigrate bool   `yaml:"auto_migrate"`
-	KBPath      string `yaml:"kb_path"`
+	Provider          string   `yaml:"provider"`
+	Driver            string   `yaml:"driver"`
+	DSN               string   `yaml:"dsn"`
+	AutoMigrate       bool     `yaml:"auto_migrate"`
+	KBPath            string   `yaml:"kb_path"`
+	DBPath            string   `yaml:"db_path"`
+	EnableWAL         bool     `yaml:"enable_wal"`
+	SwarmTopic        string   `yaml:"swarm_topic"`
+	SwarmPort         int      `yaml:"swarm_port"`
+	Bootstrap         []string `yaml:"bootstrap"`
+	SynonymyThreshold float64  `yaml:"synonymy_threshold"`
+	DampingFactor     float64  `yaml:"damping_factor"`
+	TopK              int      `yaml:"top_k"`
 }
 
 type GnogentServiceConfig struct {

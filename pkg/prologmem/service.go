@@ -11,6 +11,11 @@ import (
 	"google.golang.org/genai"
 )
 
+var (
+	_ memory.Service    = (*Service)(nil)
+	_ memory.EventAdder = (*Service)(nil)
+)
+
 // Service wraps PrologMemory to implement the ADK memory.Service interface.
 type Service struct {
 	pm *PrologMemory
@@ -21,31 +26,54 @@ func NewService(pm *PrologMemory) *Service {
 	return &Service{pm: pm}
 }
 
+func (s *Service) ingestEvent(sid string, event *session.Event) error {
+	if event == nil || event.LLMResponse.Content == nil {
+		return nil
+	}
+	var parts []string
+	for _, part := range event.LLMResponse.Content.Parts {
+		if part != nil && !part.Thought && part.Text != "" {
+			parts = append(parts, part.Text)
+		}
+	}
+	if len(parts) == 0 {
+		return nil
+	}
+
+	text := strings.Join(parts, " ")
+	// Escape single quotes for Prolog atom.
+	escaped := strings.ReplaceAll(text, "'", "\\'")
+	ts := event.Timestamp.Format(time.RFC3339)
+
+	fact := fmt.Sprintf("mem_context('%s', '%s', '%s')", sid, ts, escaped)
+	if err := s.pm.Assert(fact); err != nil {
+		return fmt.Errorf("asserting session event: %w", err)
+	}
+	return nil
+}
+
 // AddSessionToMemory ingests a session's LLM responses as mem_context facts.
 func (s *Service) AddSessionToMemory(_ context.Context, sess session.Session) error {
+	if sess == nil || sess.Events() == nil {
+		return nil
+	}
 	sid := sess.ID()
 	for event := range sess.Events().All() {
-		if event.LLMResponse.Content == nil {
-			continue
+		if err := s.ingestEvent(sid, event); err != nil {
+			return err
 		}
-		var parts []string
-		for _, part := range event.LLMResponse.Content.Parts {
-			if part.Text != "" {
-				parts = append(parts, part.Text)
-			}
-		}
-		if len(parts) == 0 {
-			continue
-		}
+	}
+	return nil
+}
 
-		text := strings.Join(parts, " ")
-		// Escape single quotes for Prolog atom.
-		escaped := strings.ReplaceAll(text, "'", "\\'")
-		ts := event.Timestamp.Format(time.RFC3339)
-
-		fact := fmt.Sprintf("mem_context('%s', '%s', '%s')", sid, ts, escaped)
-		if err := s.pm.Assert(fact); err != nil {
-			return fmt.Errorf("asserting session event: %w", err)
+// AddEventsToMemory incrementally ingests a batch of session events as mem_context facts.
+func (s *Service) AddEventsToMemory(_ context.Context, req *memory.AddEventsRequest) error {
+	if req == nil {
+		return fmt.Errorf("prologmem: AddEventsRequest must not be nil")
+	}
+	for _, event := range req.Events {
+		if err := s.ingestEvent(req.SessionID, event); err != nil {
+			return err
 		}
 	}
 	return nil

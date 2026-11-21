@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -25,7 +26,8 @@ type AgentBase struct {
 }
 
 type MCPToolsetConfig struct {
-	Endpoint string `yaml:"endpoint"`
+	Endpoint       string `yaml:"endpoint"`
+	ToolNamePrefix string `yaml:"tool_name_prefix,omitempty"`
 }
 
 type LLMAgentConfig struct {
@@ -86,6 +88,8 @@ func llmCreator(ctx context.Context, name string, cfg *LLMAgentConfig, models Mo
 			Transport: &mcp.StreamableClientTransport{
 				Endpoint: endpoint,
 			},
+			Endpoint:       endpoint,
+			ToolNamePrefix: mcpCfg.ToolNamePrefix,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("failed to create MCP toolset for endpoint %q: %w", endpoint, err)
@@ -152,6 +156,24 @@ type WorkflowAgentConfig struct {
 	Edges     []WorkflowEdgeEntry `yaml:"edges"`
 }
 
+func (c *WorkflowAgentConfig) Validate() error {
+	for _, n := range c.Nodes {
+		for _, ref := range []string{n.Name, n.Agent, n.SubWorkflow, n.Tool, n.Wasm, n.FallbackNode} {
+			if ref != "" && (strings.HasPrefix(ref, "/") || filepath.IsAbs(ref)) {
+				return fmt.Errorf("workflow node %q: absolute path reference %q is not allowed in ADK v2.8.0+", n.Name, ref)
+			}
+		}
+	}
+	for _, e := range c.Edges {
+		for _, ref := range []string{e.From, e.To} {
+			if ref != "" && (strings.HasPrefix(ref, "/") || filepath.IsAbs(ref)) {
+				return fmt.Errorf("workflow edge (%q -> %q): absolute path reference %q is not allowed in ADK v2.8.0+", e.From, e.To, ref)
+			}
+		}
+	}
+	return nil
+}
+
 func (c *WorkflowAgentConfig) GetSubAgents() []string {
 	var subs []string
 	for _, n := range c.Nodes {
@@ -206,6 +228,13 @@ func workflowCreator(ctx context.Context, name string, cfg *WorkflowAgentConfig,
 	nodesMap["start"] = workflow.Start
 
 	for _, n := range cfg.Nodes {
+		var nodeCfg workflow.NodeConfig
+		if n.Retries > 0 {
+			rc := workflow.DefaultRetryConfig()
+			rc.MaxAttempts = n.Retries + 1
+			nodeCfg.RetryConfig = rc
+		}
+
 		var wfNode workflow.Node
 		if n.Agent != "" {
 			ag, ok := agentMap[n.Agent]
@@ -213,7 +242,7 @@ func workflowCreator(ctx context.Context, name string, cfg *WorkflowAgentConfig,
 				return nil, fmt.Errorf("sub-agent %q not found in resolved sub-agents", n.Agent)
 			}
 			var err error
-			wfNode, err = workflow.NewAgentNode(ag, workflow.NodeConfig{})
+			wfNode, err = workflow.NewAgentNode(ag, nodeCfg)
 			if err != nil {
 				return nil, fmt.Errorf("failed to create agent node %q: %w", n.Name, err)
 			}
@@ -223,7 +252,7 @@ func workflowCreator(ctx context.Context, name string, cfg *WorkflowAgentConfig,
 				return nil, fmt.Errorf("sub-workflow %q not found in resolved sub-agents", n.SubWorkflow)
 			}
 			var err error
-			wfNode, err = workflow.NewAgentNode(ag, workflow.NodeConfig{})
+			wfNode, err = workflow.NewAgentNode(ag, nodeCfg)
 			if err != nil {
 				return nil, fmt.Errorf("failed to create sub-workflow node %q: %w", n.Name, err)
 			}
@@ -233,7 +262,7 @@ func workflowCreator(ctx context.Context, name string, cfg *WorkflowAgentConfig,
 				return nil, fmt.Errorf("failed to get tool %q for node %q: %w", n.Tool, n.Name, err)
 			}
 			var errNode error
-			wfNode, errNode = workflow.NewToolNode(tList[0], workflow.NodeConfig{})
+			wfNode, errNode = workflow.NewToolNode(tList[0], nodeCfg)
 			if errNode != nil {
 				return nil, fmt.Errorf("failed to create tool node %q: %w", n.Name, errNode)
 			}
@@ -243,7 +272,7 @@ func workflowCreator(ctx context.Context, name string, cfg *WorkflowAgentConfig,
 				return nil, fmt.Errorf("failed to get WASM tool %q for node %q: %w", n.Wasm, n.Name, err)
 			}
 			var errNode error
-			wfNode, errNode = workflow.NewToolNode(tList[0], workflow.NodeConfig{})
+			wfNode, errNode = workflow.NewToolNode(tList[0], nodeCfg)
 			if errNode != nil {
 				return nil, fmt.Errorf("failed to create WASM tool node %q: %w", n.Name, errNode)
 			}

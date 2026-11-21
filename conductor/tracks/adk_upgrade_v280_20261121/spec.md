@@ -20,11 +20,11 @@ Upgrade `agentic` from `google.golang.org/adk/v2 v2.3.0` to the latest `v2.8.0` 
 - Preserve existing handcrafted CLI / slash command registry without introducing third-party CLI frameworks.
 
 ## 4. Acceptance Criteria
-- [ ] `go.mod` reflects `google.golang.org/adk/v2 v2.8.0`.
-- [ ] `go build ./...` compiles cleanly with no errors.
-- [ ] `go test ./...` passes across all repository packages.
-- [ ] `agentic` binary builds and executes `./agentic --help` (or sublauncher flags) as expected.
-- [ ] Workflow and agent configs validate without path errors.
+- [x] `go.mod` reflects `google.golang.org/adk/v2 v2.8.0`.
+- [x] `go build ./...` compiles cleanly with no errors.
+- [x] `go test ./...` passes across all repository packages.
+- [x] `agentic` binary builds and executes `./agentic --help` (or sublauncher flags) as expected.
+- [x] Workflow and agent configs validate without path errors.
 
 ## 5. Out of Scope
 - Rewriting third-party VM engines (e.g., GnoVM, QuickJS, Wazero).

@@ -14,7 +14,7 @@ The system utilizes a hierarchical multi-agent orchestrator.
 - **Tooling:** All tools provided via [Model Context Protocol (MCP)](https://modelcontextprotocol.io).
 
 ## 3. MCP Server: `hedge-mcp`
-Located at `/home/innomon/orez/mcp/mcp-collection/hedge-mcp`.
+Located at `$SYNC_ROOT/orez/mcp/mcp-collection/hedge-mcp`.
 
 ### 3.1 Tools Provided
 - **Market Data (`market_data`)**:
