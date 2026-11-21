@@ -1,8 +1,8 @@
 # Technology Stack
 
 ## Core Technologies
-- **Language**: Go 1.24+
-- **Framework**: ADK-Go (Google Agent Development Kit for Go)
+- **Language**: Go 1.26.10+
+- **Framework**: ADK-Go v2.8.0 (Google Agent Development Kit for Go)
 - **Workflow Engine**: ADK 2.0 Graph Workflow Engine supporting cyclic DAGs, payload state mapping, sub-workflows, WASM nodes, and Mermaid visual export (`-export-graph`).
 - **Configuration**: YAML (`pkg/config`, `config/config.yaml`)
 - **LLM Providers**: Gemini (default: `gemini-2.0-flash`), OpenAI, Ollama, local GGUF
