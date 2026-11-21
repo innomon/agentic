@@ -15,3 +15,20 @@
 - [x] **Track: add support for VS Code Agent Host Protocol**
 *Link: [./archive/vscode_ahp_20261112/](./archive/vscode_ahp_20261112/)*
 
+---
+
+- [x] **Track: Implement HippoRAG associative memory and multi-hop retrieval with sqlite-p2p replication**
+*Link: [./archive/hipporag_p2p_20261114/](./archive/hipporag_p2p_20261114/)*
+
+---
+
+- [x] **Track: Implement Hedge (TradingAgents Port)**
+*Link: [./archive/hedge/](./archive/hedge/)*
+
+
+
+
+---
+
+- [ ] **Track: upgrade agentic to latest adk go-sdk https://github.com/google/adk-go/releases#release-v2.8.0**
+*Link: [./tracks/adk_upgrade_v280_20261121/](./tracks/adk_upgrade_v280_20261121/)*
