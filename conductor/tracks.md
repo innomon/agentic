@@ -32,3 +32,8 @@
 
 - [x] **Track: upgrade agentic to latest adk go-sdk https://github.com/google/adk-go/releases#release-v2.8.0**
 *Link: [./archive/adk_upgrade_v280_20261121/](./archive/adk_upgrade_v280_20261121/)*
+
+---
+
+- [ ] **Track: Replace GORM and PostgreSQL with pure-Go sqlite-p2p across all storage providers and tools**
+*Link: [./tracks/sqlite_p2p_migration_20261121/](./tracks/sqlite_p2p_migration_20261121/)*
