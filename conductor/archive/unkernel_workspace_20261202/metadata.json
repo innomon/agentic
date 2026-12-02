@@ -1,8 +1,8 @@
 {
   "track_id": "unkernel_workspace_20261202",
   "type": "feature",
-  "status": "new",
+  "status": "completed",
   "created_at": "2026-12-02T07:59:00+05:30",
-  "updated_at": "2026-12-02T07:59:00+05:30",
+  "updated_at": "2026-12-02T10:35:16+05:30",
   "description": "adapt the guidance in examples/unkernel/pure_go_adk_agent_with_persistent_filesystem_sandbox_specification.md for this project's framework"
 }
