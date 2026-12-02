@@ -27,16 +27,19 @@ For more detailed technical documentation and architectural guides, see [docs/RE
 ## Quick Start
 
 1. Set your API key:
+
    ```bash
    export GOOGLE_API_KEY="your-api-key"
    ```
 
 2. Build:
+
    ```bash
    go build -o agentic .
    ```
 
 3. Run:
+
    ```bash
    ./agentic console
    ```
@@ -68,7 +71,7 @@ Agent -> ...
 ./agentic -webui -a2a
 ```
 
-Open http://localhost:8080/ui/ in your browser. Supports drag-and-drop file uploads.
+Open <http://localhost:8080/ui/> in your browser. Supports drag-and-drop file uploads.
 
 #### LAN Access
 
@@ -112,7 +115,6 @@ Run `agentic` as an external Agent Host for Microsoft Visual Studio Code or comp
 ```
 
 Supports JSON-RPC 2.0, bi-directional streaming text and reasoning thoughts, client-contributed editor tools, interactive human-in-the-loop approvals, and multi-client state synchronization across editor windows. See [examples/vscode-ahp](examples/vscode-ahp/README.md) for full configuration details.
-
 
 ### Gemini Model Listing
 
@@ -165,7 +167,7 @@ Options:
 Pre-built use-case configurations in `examples/`:
 
 | Example | Description | Run Command |
-|---------|-------------|-------------|
+| --------- | ------------- | ------------- |
 | [flags](examples/flags/) | All launchers enabled in config | `./agentic examples/flags/config.yaml` |
 | [med-fhir](examples/med-fhir/) | Medical document → FHIR R5 JSON | `./agentic -console examples/med-fhir/config.yaml` |
 | [farmer](examples/farmer/) | Organic farming advisor (India) | `./agentic -console examples/farmer/config.yaml` |
@@ -184,7 +186,9 @@ Pre-built use-case configurations in `examples/`:
 The framework includes automated utilities for evaluating agent performance, cost, and latency.
 
 ### 1. WASM Meta-Agent (Native)
+
 Use the `wasm-eval` orchestrator to run native benchmarks within the framework.
+
 ```bash
 # Build the evaluator
 cd examples/wasm-eval && make build
@@ -194,11 +198,13 @@ cd examples/wasm-eval && make build
 ```
 
 ### 2. Evaluation Skill (AI-Driven)
+
 The `agentic-eval` skill enables high-level automated benchmarking driven by your coding agent.
 
 #### Installation
 
 **Gemini CLI:**
+
 ```bash
 gemini skills install ./.gemini/skills/agentic-eval.skill --scope workspace
 # Reload skills in your active session
@@ -209,6 +215,7 @@ gemini skills install ./.gemini/skills/agentic-eval.skill --scope workspace
 These agents can use the skill by reading the instructions in `docs/agentic-eval-skill.md`. Point your agent to this file or copy the instructions into your agent's custom instructions/rules to enable the `/eval:agentic` command.
 
 #### Usage
+
 Trigger evaluations via natural language:
 > `/eval:agentic Compare gemini-flash and gemini-pro for summarizing medical notes.`
 
@@ -266,7 +273,7 @@ models:
 ```
 
 | Field | Description | Required |
-|-------|-------------|----------|
+| ------- | ------------- | ---------- |
 | `provider` | `gemini`, `openai`, or `ollama` | Yes |
 | `model_id` | Provider-specific model identifier | Yes |
 | `default` | Set to `true` for default model | No |
@@ -292,7 +299,7 @@ agents:
 ```
 
 | Field | Description | Required |
-|-------|-------------|----------|
+| ------- | ------------- | ---------- |
 | `type` | Agent type (default: `llm`) | No |
 | `description` | Agent description for routing | Yes |
 | `model` | Model name from models config | Yes (for `llm`) |
@@ -305,7 +312,7 @@ agents:
 #### Built-in Agent Types
 
 | Type | Description |
-|------|-------------|
+| ------ | ------------- |
 | `llm` | Standard LLM agent (default) |
 | `sequential` | Executes sub-agents once in order |
 | `parallel` | Executes sub-agents concurrently |
@@ -394,12 +401,13 @@ agents:
 ```
 
 | Field | Description | Required |
-|-------|-------------|----------|
+| ------- | ------------- | ---------- |
 | `admin_users` | User IDs granted admin role (config-only) | No |
 | `role_routes` | Map of role → sub-agent name | Yes |
 | `model` | Model for disambiguation | Yes |
 
 Routing logic:
+
 1. Retrieves user profile via `get_user_profile` tool
 2. Admin users (from config) route to admin agent
 3. Pending/Suspended users are denied
@@ -427,7 +435,7 @@ agents:
 ```
 
 | Field | Description | Required |
-|-------|-------------|----------|
+| ------- | ------------- | ---------- |
 | `database.db_path` | SQLite database file path (or `:memory:`, fallback: `database.dsn`) | Yes |
 | `database.enable_wal` | Enable SQLite WAL mode | No |
 | `database.swarm_topic` | Hyperswarm topic for P2P state replication | No |
@@ -466,7 +474,7 @@ registry.RegisterToolHandler("get_weather", func(ctx context.Context, args map[s
 #### Tool Types
 
 | Type | Description |
-|------|-------------|
+| ------ | ------------- |
 | `builtin` | Default — Go-registered handler (e.g., `fs_read`) |
 | `gemini` | Gemini built-in tools (e.g., `google_search`) |
 | `userdb` | `sqlite-p2p`-backed user profile CRUD |
@@ -516,7 +524,7 @@ tools:
 ```
 
 | Field | Description | Required |
-|-------|-------------|----------|
+| ------- | ------------- | ---------- |
 | `module_path` | Path to local `.wasm` file | Yes (or `oci_ref`) |
 | `oci_ref` | OCI registry reference | Yes (or `module_path`) |
 | `cache_dir` | OCI blob cache directory | No |
@@ -672,7 +680,7 @@ session:
 ```
 
 | Field | Description | Required |
-|-------|-------------|----------|
+| ------- | ------------- | ---------- |
 | `provider` | `inmemory` (default), `sqlite-p2p`, `database`, `gnogent`, or `vertexai` | No |
 | `db_path` | Path to SQLite file or `:memory:` (fallback: `dsn`) | Yes (for `sqlite-p2p`/`database`/`gnogent`) |
 | `enable_wal` | Enable SQLite WAL mode | No |
@@ -694,7 +702,7 @@ memory:
 ```
 
 | Field | Description | Required |
-|-------|-------------|----------|
+| ------- | ------------- | ---------- |
 | `provider` | `inmemory` (default), `sqlite-p2p`, `database`, `gnogent`, `prolog`, or `hipporag` | No |
 | `db_path` | Path to SQLite file or `:memory:` (fallback: `dsn`) | Yes (for `sqlite-p2p`/`database`/`gnogent`/`hipporag`) |
 | `enable_wal` | Enable SQLite WAL mode | No |
@@ -838,7 +846,7 @@ agentic/
 ## Environment Variables
 
 | Variable | Description |
-|----------|-------------|
+| ---------- | ------------- |
 | `GOOGLE_API_KEY` | Gemini model access |
 | `OPENAI_API_KEY` | OpenAI model access |
 | `BYPASS_AUTH` | Skip JWT for localhost (dev only) |

@@ -1,6 +1,7 @@
 # Architecture Comparison: Workspace Sandbox vs. VM Sandbox
 
 This document compares and clarifies the relationship between the two sandboxing systems available in the `agentic` ADK-Go framework:
+
 1. **Unkernel Persistent Filesystem Sandbox** (`/pkg/workspace`)
 2. **VM Sandbox Framework** (`/pkg/sandbox`)
 
