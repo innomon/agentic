@@ -37,3 +37,9 @@
 
 - [x] **Track: Replace GORM and PostgreSQL with pure-Go sqlite-p2p across all storage providers and tools**
 *Link: [./archive/sqlite_p2p_migration_20261121/](./archive/sqlite_p2p_migration_20261121/)*
+
+---
+
+- [ ] **Track: adapt the guidance in examples/unkernel/pure_go_adk_agent_with_persistent_filesystem_sandbox_specification.md for this project's framework**
+*Link: [./tracks/unkernel_workspace_20261202/](./tracks/unkernel_workspace_20261202/)*
+
