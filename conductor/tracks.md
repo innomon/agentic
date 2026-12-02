@@ -40,6 +40,6 @@
 
 ---
 
-- [ ] **Track: adapt the guidance in examples/unkernel/pure_go_adk_agent_with_persistent_filesystem_sandbox_specification.md for this project's framework**
+- [x] **Track: adapt the guidance in examples/unkernel/pure_go_adk_agent_with_persistent_filesystem_sandbox_specification.md for this project's framework**
 *Link: [./tracks/unkernel_workspace_20261202/](./tracks/unkernel_workspace_20261202/)*
 

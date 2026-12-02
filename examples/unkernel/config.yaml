@@ -1,0 +1,68 @@
+# Unkernel Persistent Workspace Agent Configuration
+# Pure-Go ADK agent with persistent filesystem sandbox
+# Usage: ./agentic examples/unkernel/config.yaml -run "Your prompt here" -session my-session [-verbose]
+
+root_agent: persistent_go_fs_agent
+
+models:
+  gemini-flash:
+    provider: gemini
+    model_id: ${GEMINI_MODEL:-gemini-2.5-flash}
+    default: true
+
+session:
+  provider: sqlite-p2p
+  db_path: ./data/adk-sessions/sessions.db
+  enable_wal: true
+
+tools:
+  run_shell:
+    type: workspace
+    op: run_shell
+    description: "Execute a command or script in the persistent session workspace directory"
+    timeout: 30s
+    workspace_root: ./data/workspaces
+
+  write_file:
+    type: workspace
+    op: write_file
+    description: "Write or append content to a file inside the persistent session workspace"
+    workspace_root: ./data/workspaces
+
+  read_file:
+    type: workspace
+    op: read_file
+    description: "Read content from a file inside the persistent session workspace"
+    workspace_root: ./data/workspaces
+
+  list_files:
+    type: workspace
+    op: list_files
+    description: "List files and directories within the persistent session workspace"
+    workspace_root: ./data/workspaces
+
+  reset_workspace:
+    type: workspace
+    op: reset_workspace
+    description: "Reset and clear all files in the current session workspace"
+    workspace_root: ./data/workspaces
+
+agents:
+  persistent_go_fs_agent:
+    description: "Autonomous Pure-Go agent with persistent filesystem sandbox for command execution and file management"
+    model: gemini-flash
+    tools:
+      - run_shell
+      - write_file
+      - read_file
+      - list_files
+      - reset_workspace
+    instruction: |
+      You are an expert software engineering assistant operating with a session-scoped persistent filesystem workspace.
+
+      Core Principles:
+      1. Always treat the session workspace root as your working directory for project files, scripts, and command outputs.
+      2. Chain multiple tool calls in a single turn when helpful (e.g. write_file -> run_shell -> read_file to verify output).
+      3. Rely on workspace files persisting across turns and across separate sessions when invoked with the same session ID.
+      4. Report exact relative workspace paths, command exit codes, and observed outputs accurately.
+      5. Never attempt path traversal or symlinks outside the workspace jail.

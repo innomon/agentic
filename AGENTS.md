@@ -45,6 +45,9 @@ go mod tidy
 | `-export-graph` | Export workflow graph to Mermaid format and exit | `false` |
 | `-a2a` | Enable A2A launcher | `false` |
 | `-api` | Enable REST API launcher | `true` |
+| `-run` | Run a single message and exit | `""` |
+| `-session` | Session ID for execution and workspace persistence | `default-session` |
+| `-verbose` | Enable verbose output and tool call traces | `false` |
 | `-port` | Port to listen on | `8080` |
 | `-host` | Host address for address calculation | `localhost` |
 
@@ -107,6 +110,7 @@ agentic/
 │   ├── search/                  # Web search agent example
 │   ├── wasm-sequential/         # WASM orchestrator example
 │   ├── prolog-memory/           # Logic-based Prolog knowledge example
+│   ├── unkernel/                # Pure-Go persistent filesystem sandbox (Unkernel)
 │   └── ml/                      # Local embedded LLM example
 ├── pkg/
 │   ├── ahp/                     # VS Code Agent Host Protocol (AHP) implementation
@@ -119,6 +123,7 @@ agentic/
 │   │   └── launcher/            # Web sublauncher for AHP
 │   ├── fsread/                  # Filesystem tool (fs_read)
 │   ├── hipporag/                # HippoRAG associative memory & multi-hop retrieval (sqlite-p2p)
+│   ├── workspace/               # Session-scoped persistent workspace & sandboxed runner
 │   ├── compreg/
 │   │   └── compreg.go           # Global component register (shared map)
 │   ├── config/
@@ -226,6 +231,41 @@ tools:
     timeout: 5s
     memory_limit_mb: 128
 ```
+
+#### Workspace Tools (Persistent Filesystem Sandbox)
+
+The `workspace` tool type provides a Pure-Go persistent filesystem sandbox based on Unkernel principles. Each session operates in an isolated directory (`./data/workspaces/<sanitized-session-id>/`) with path-jail guarantees and process-group signal cleanup.
+
+```yaml
+tools:
+  run_shell:
+    type: workspace
+    op: run_shell
+    timeout: 30s
+    workspace_root: ./data/workspaces
+
+  write_file:
+    type: workspace
+    op: write_file
+    workspace_root: ./data/workspaces
+
+  read_file:
+    type: workspace
+    op: read_file
+    workspace_root: ./data/workspaces
+
+  list_files:
+    type: workspace
+    op: list_files
+    workspace_root: ./data/workspaces
+
+  reset_workspace:
+    type: workspace
+    op: reset_workspace
+    workspace_root: ./data/workspaces
+```
+
+Operations: `run_shell`, `write_file`, `read_file`, `list_files`, `reset_workspace`. See [`examples/unkernel/`](examples/unkernel/README.md) for full usage.
 
 ## UserDB Tools
 

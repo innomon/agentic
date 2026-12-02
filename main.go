@@ -7,7 +7,9 @@ import (
 	"log"
 	"log/slog"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 
 	ahpbridge "github.com/innomon/agentic/pkg/ahp/bridge"
 	ahplauncher "github.com/innomon/agentic/pkg/ahp/launcher"
@@ -19,6 +21,7 @@ import (
 	_ "github.com/innomon/agentic/pkg/alwaysonmem"
 	_ "github.com/innomon/agentic/pkg/fsread"
 	_ "github.com/innomon/agentic/pkg/gnogent"
+	_ "github.com/innomon/agentic/pkg/hipporag"
 	_ "github.com/innomon/agentic/pkg/ml"
 	_ "github.com/innomon/agentic/pkg/okf"
 	openclawlauncher "github.com/innomon/agentic/pkg/openclaw/launcher"
@@ -26,18 +29,24 @@ import (
 	"github.com/innomon/agentic/pkg/registry"
 	_ "github.com/innomon/agentic/pkg/routing"
 	_ "github.com/innomon/agentic/pkg/wasm"
+	_ "github.com/innomon/agentic/pkg/workspace"
 
 	"github.com/a2aproject/a2a-go/v2/a2asrv"
+	"google.golang.org/adk/v2/agent"
 	adklauncher "google.golang.org/adk/v2/cmd/launcher"
 	"google.golang.org/adk/v2/cmd/launcher/universal"
 	"google.golang.org/adk/v2/cmd/launcher/web"
 	"google.golang.org/adk/v2/cmd/launcher/web/a2a"
 	"google.golang.org/adk/v2/cmd/launcher/web/api"
 	"google.golang.org/adk/v2/cmd/launcher/web/webui"
+	"google.golang.org/adk/v2/runner"
+	"google.golang.org/adk/v2/session"
+	"google.golang.org/genai"
 )
 
 func main() {
-	ctx := context.Background()
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
 
 	openClaw := flag.Bool("openclaw", false, "add openclaw launcher")
 	webUI := flag.Bool("webui", false, "add webui launcher")
@@ -48,6 +57,8 @@ func main() {
 	apiFlag := flag.Bool("api", true, "add api launcher")
 	exportGraph := flag.Bool("export-graph", false, "export workflow graph to Mermaid format and exit")
 	runMsg := flag.String("run", "", "run a single message and exit")
+	sessionFlag := flag.String("session", "default-session", "session id for execution and workspace persistence")
+	verboseFlag := flag.Bool("verbose", false, "enable verbose output and tool call traces")
 	host := flag.String("host", "localhost", "host to use for api_server_address and webui_address (e.g. your local IP)")
 	port := flag.Int("port", 8080, "port to listen on")
 	flag.Parse()
@@ -111,18 +122,86 @@ func main() {
 	}
 
 	if *runMsg != "" {
-		reg := registry.New(cfg).WithInput(*runMsg)
-		root, err := reg.GetRoot(ctx)
+		reg := registry.New(cfg)
+		defer func() {
+			if err := reg.Close(); err != nil {
+				log.Printf("Error closing registry: %v", err)
+			}
+		}()
+
+		launcherConfig, err := reg.BuildLauncherConfig(ctx)
 		if err != nil {
-			log.Fatalf("Failed to get root agent: %v", err)
+			log.Fatalf("Failed to build launcher config: %v", err)
 		}
-		for ev, err := range root.Run(reg) {
+
+		sessionService := launcherConfig.SessionService
+		if sessionService == nil {
+			sessionService = session.InMemoryService()
+		}
+
+		const (
+			appName = "Agentic"
+			userID  = "default-user"
+		)
+		sessionID := *sessionFlag
+
+		_, err = sessionService.Get(ctx, &session.GetRequest{
+			AppName:   appName,
+			UserID:    userID,
+			SessionID: sessionID,
+		})
+		if err != nil {
+			_, err = sessionService.Create(ctx, &session.CreateRequest{
+				AppName:   appName,
+				UserID:    userID,
+				SessionID: sessionID,
+			})
+			if err != nil {
+				log.Fatalf("Failed to create session: %v", err)
+			}
+		}
+
+		r, err := runner.New(runner.Config{
+			AppName:         appName,
+			Agent:           launcherConfig.AgentLoader.RootAgent(),
+			SessionService:  sessionService,
+			ArtifactService: launcherConfig.ArtifactService,
+			MemoryService:   launcherConfig.MemoryService,
+			PluginConfig:    launcherConfig.PluginConfig,
+		})
+		if err != nil {
+			log.Fatalf("Failed to create runner: %v", err)
+		}
+
+		userMsg := genai.NewContentFromText(*runMsg, genai.RoleUser)
+		prevText := ""
+		for ev, err := range r.Run(ctx, userID, sessionID, userMsg, agent.RunConfig{
+			StreamingMode: agent.StreamingModeSSE,
+		}) {
 			if err != nil {
 				log.Fatalf("Run error: %v", err)
 			}
 			if ev.Content != nil {
 				for _, p := range ev.Content.Parts {
-					fmt.Print(p.Text)
+					if *verboseFlag {
+						if p.FunctionCall != nil {
+							fmt.Printf("\n[tool_call] %s(%v)\n", p.FunctionCall.Name, p.FunctionCall.Args)
+						}
+						if p.FunctionResponse != nil {
+							fmt.Printf("\n[tool_response] %s => %v\n", p.FunctionResponse.Name, p.FunctionResponse.Response)
+						}
+					}
+					if p.Text != "" {
+						if !ev.IsFinalResponse() {
+							fmt.Print(p.Text)
+							prevText += p.Text
+						} else if p.Text != prevText {
+							fmt.Print(p.Text)
+						}
+					}
+				}
+				if ev.IsFinalResponse() {
+					prevText = ""
 				}
 			}
 		}

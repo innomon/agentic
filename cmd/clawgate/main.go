@@ -9,6 +9,7 @@ import (
 	"github.com/innomon/agentic/pkg/auth"
 	"github.com/innomon/agentic/pkg/config"
 	_ "github.com/innomon/agentic/pkg/gnogent"
+	_ "github.com/innomon/agentic/pkg/hipporag"
 	"github.com/innomon/agentic/pkg/openclaw/server"
 	_ "github.com/innomon/agentic/pkg/prologmem"
 	"github.com/innomon/agentic/pkg/registry"

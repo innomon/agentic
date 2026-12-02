@@ -42,5 +42,14 @@ The project aims to integrate OKF specification features into `agentic` through 
 - Complete offloading of financial data retrieval and quantitative analytics to dedicated Model Context Protocol (MCP) servers (`hedge-mcp`).
 - Risk-governed consensus mechanism with risk manager veto power and position sizing enforcement.
 
+## Unkernel Persistent Filesystem Sandbox
+- Pure-Go persistent filesystem sandbox adapting Unkernel architecture into ADK-Go (`pkg/workspace`).
+- Session-scoped persistent workspace directory per session under `./data/workspaces/<sanitized-session-id>/`.
+- Strict path-jail traversal & symlink escape prevention, atomic writes, durable appends, and bounded reads.
+- Isolated shell runner with process-group signal termination (`SIGKILL`) on timeout and minimal environment (`PATH`, `HOME`, `TMPDIR`).
+- Unified ADK tool type `workspace` exposing operations `run_shell`, `write_file`, `read_file`, `list_files`, and `reset_workspace`.
+- CLI runner with `-session <id>`, `-verbose`, and signal handling (`SIGINT`, `SIGTERM`) persisting both conversation state and workspace files across turns and process restarts.
+
+
 
 
