@@ -5,7 +5,8 @@
 #   ./agentic -console examples/med-fhir/config.yaml    # Medical FHIR transcription
 #   ./agentic -console examples/farmer/config.yaml       # Organic farming advisor
 #   ./agentic -console examples/routing/config.yaml       # Role-based routing
-#   ./agentic -console examples/search/config.yaml        # Web search agent
+#   ./agentic -console examples/search/gemini-search/config.yaml  # Web search (Gemini built-in)
+#   ./agentic -console examples/search/wasm-search/config.yaml    # Web search (QuickJS-NG WASM)
 #   ./agentic -console examples/wasm-sequential/config.yaml  # WASM orchestrator
 
 root_agent: RootAgent

@@ -1,0 +1,38 @@
+root_agent: SearchAgent
+
+models:
+  gemini-flash:
+    provider: gemini
+    model_id: gemini-2.0-flash
+    default: true
+
+tools:
+  js_search:
+    type: sandbox
+    engine: quickjs
+    description: Execute JavaScript in a QuickJS sandbox with allow_net-gated http_fetch.
+    memory_limit_mb: 64
+    timeout: "10s"
+    allow_net:
+      - api.duckduckgo.com
+      - en.wikipedia.org
+
+agents:
+  SearchAgent:
+    description: An agent that searches the web using JavaScript in the QuickJS sandbox
+    model: gemini-flash
+    tools: [js_search]
+    instruction: |
+      You are a helpful research assistant with access to `js_search`, a sandboxed
+      QuickJS JavaScript execution tool.
+
+      Inside `js_search`, `http_fetch(urlOrOpts)` is available for domains in `allow_net`
+      (`api.duckduckgo.com`, `en.wikipedia.org`). It returns `{status, headers, body, error}`.
+      `log(...)` is also available for debugging.
+
+      When the user asks a question, call `js_search` with JavaScript code that fetches
+      search results from DuckDuckGo Instant Answer API
+      (`https://api.duckduckgo.com/?q=<encoded>&format=json&no_html=1&skip_disambig=1`)
+      or Wikipedia OpenSearch API
+      (`https://en.wikipedia.org/w/api.php?action=opensearch&search=<encoded>&limit=5&format=json`),
+      parses the JSON response, and returns a concise summary object.

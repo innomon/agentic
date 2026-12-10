@@ -172,7 +172,9 @@ Pre-built use-case configurations in `examples/`:
 | [med-fhir](examples/med-fhir/) | Medical document → FHIR R5 JSON | `./agentic -console examples/med-fhir/config.yaml` |
 | [farmer](examples/farmer/) | Organic farming advisor (India) | `./agentic -console examples/farmer/config.yaml` |
 | [routing](examples/routing/) | Role-based user routing | `./agentic -console examples/routing/config.yaml` |
-| [search](examples/search/) | Web search via Google Search | `./agentic -console examples/search/config.yaml` |
+| [search/gemini-search](examples/search/gemini-search/) | Web search via Google Search | `./agentic -console examples/search/gemini-search/config.yaml` |
+| [search/wasm-search](examples/search/wasm-search/) | Web search via QuickJS-NG WASM | `./agentic -console examples/search/wasm-search/config.yaml` |
+| [search/qjs-search](examples/search/qjs-search/) | Web search via QuickJS sandbox (`allow_net`) | `./agentic -console examples/search/qjs-search/config.yaml` |
 | [hipporag](examples/hipporag/) | HippoRAG associative memory & multi-hop retrieval | `./agentic -console examples/hipporag/config.yaml` |
 | [hedge](examples/hedge/) | Multi-agent trading committee (MCP) | `./agentic -console examples/hedge/config.yaml` |
 | [wasm-sequential](examples/wasm-sequential/) | WASM orchestrator agent | `./agentic -console examples/wasm-sequential/config.yaml` |

@@ -21,8 +21,8 @@ require (
 )
 
 replace (
-	go-pear => ../../../owly-sewa/go-pear
-	sqlite-p2p => ../../../owly-sewa/sqlite-p2p
+	go-pear => ../../../owly/go-pear
+	sqlite-p2p => ../../../owly/sqlite-p2p
 )
 
 require (

@@ -1,0 +1,33 @@
+root_agent: SearchAgent
+
+models:
+  gemini-flash:
+    provider: gemini
+    model_id: gemini-2.0-flash
+    default: true
+
+tools:
+  web_search:
+    type: wasm
+    description: Search the web using a sandboxed QuickJS-NG WebAssembly tool.
+    module_path: examples/search/wasm-search/search.wasm
+    parameters:
+      query:
+        type: string
+        description: The search query string
+        required: true
+    security:
+      allowed_domains:
+        - api.duckduckgo.com
+        - en.wikipedia.org
+      memory_max_pages: 512 # 32MB
+
+agents:
+  SearchAgent:
+    description: An agent that can search the web using a QuickJS-NG WASM search tool
+    model: gemini-flash
+    tools: [web_search]
+    instruction: |
+      You are a helpful research assistant with access to a sandboxed web_search tool.
+      When the user asks a question, call web_search with a concise query to find
+      accurate information and summarize the results clearly.

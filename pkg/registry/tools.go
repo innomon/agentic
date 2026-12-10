@@ -153,7 +153,7 @@ func init() {
 
 type SandboxToolConfig struct {
 	ToolBase `yaml:",inline"`
-	Type     string            `yaml:"type"`
+	Engine   string            `yaml:"engine"`
 	Memory   int               `yaml:"memory_limit_mb"`
 	Timeout  string            `yaml:"timeout"` // e.g., "5s"
 	Tools    []string          `yaml:"allow_tools"`
@@ -169,9 +169,14 @@ type SandboxRunArgs struct {
 func sandboxToolCreator(ctx context.Context, name string, cfg *SandboxToolConfig, sandboxes SandboxRegistry) (tool.Tool, error) {
 	timeout, _ := time.ParseDuration(cfg.Timeout)
 
+	vmType := cfg.Engine
+	if vmType == "" {
+		vmType = "quickjs"
+	}
+
 	// Pre-create/warm-up the VM
 	_, err := sandboxes.GetOrCreateVM(name, sandbox.VMConfig{
-		Type:          cfg.Type,
+		Type:          vmType,
 		MemoryLimitMB: cfg.Memory,
 		Timeout:       timeout,
 		AllowTools:    cfg.Tools,
